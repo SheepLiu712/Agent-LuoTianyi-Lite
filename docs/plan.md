@@ -4,6 +4,8 @@
 > 上游基准：`SheepLiu712/Agent-LuoTianyi` 的 `dev` 分支 `62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d`
 > 工作区：`C:\Users\Administrator\Desktop\agentluo-lite`（独立项目，新仓库分支 `dev`）
 > 状态图例：`[ ]` 未开始，`[~]` 进行中，`[x]` 已验证完成
+>
+> **执行状态（2026-12-20 收尾）**：P0–P5 已全部落地并验证；下方复选框保留为最初计划原文，实际完成情况、与计划的偏差和未验证项见文末「10. 执行结果与偏差」及 `docs/verification.md`。
 
 ## 1. 需求共识（已与用户对齐）
 
@@ -216,3 +218,15 @@ Qt 主线程
 - 代码：按阶段本地 commit，`git revert <commit>` 回到上一检查点。
 - 数据：所有破坏性操作（replace 导入、重置）先自动写入 `<data_dir>/backups/`；可经 UI/脚本恢复；开发测试全部用临时数据目录，不污染真实数据。
 - 配置：`config.json` 保存前保留 `config.json.bak`；提供 `--safe-mode`/重置配置入口（实现时补）。
+
+## 10. 执行结果与偏差（2026-12-20）
+
+- **验证**：`pytest tests` 93 passed；`compileall luotianyi scripts` 退出码 0；真实桌面冒烟（`scripts/smoke_desktop.py`）`bridge_ready=true`、`live2d_loaded=true`、`expression_result="ok"`、监听端口 `[]`、退出码 0；整屏截图确认聊天界面与 Live2D 模型显示。详见 `docs/verification.md`。
+- **与原计划的偏差**：
+  1. 上游复杂世界模块未整包移植，而是按等价用户行为重建：城市漫步直接实现高德/LLM 流程；VCPedia 使用启发式 wikitext 解析；自动学歌保留任务/愿望队列并与上游 `run_song_workflow.py` 子进程协议对接，重型依赖默认不打包。
+  2. 未实现 `--safe-mode`；配置损坏时直接报错（`config.json.bak` 仍会保留）。重置/替换前备份已实现。
+  3. 上游 `agentluo-data` v2 归档兼容导入未实现（明确报错提示使用 Lite 导出包）。
+  4. 无 GPU/RDP 的 Live2D 静态立绘降级页面未实现。
+  5. PyInstaller 打包脚本已提供但未实际验证。
+  6. 真实外部 API、真实麦克风/通话、自动学歌真实 ML 流水线未验证（与计划风险表一致，离线 Mock 覆盖）。
+- **交付状态**：本地 git 仓库 `dev` 分支，按阶段原子提交；未推送远端。

@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentLuo Lite · 洛天依</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-dot">♪</div>
+        <div><h1>洛天依</h1><p>AgentLuo Lite</p></div>
+      </div>
+      <nav id="nav">
+        <button data-view="chat" class="active">💬 聊天</button>
+        <button data-view="moments">🌤 动态 <span id="unread-badge" class="badge hidden">0</span></button>
+        <button data-view="world">🌍 世界任务</button>
+        <button data-view="memory">🧠 记忆与画像</button>
+        <button data-view="singing">🎵 歌曲</button>
+        <button data-view="settings">⚙ 设置</button>
+        <button data-view="data">📦 数据与关于</button>
+      </nav>
+      <div class="side-footer">
+        <div id="engine-state" class="status-line">引擎启动中…</div>
+        <div id="tts-line" class="muted small"></div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <!-- 聊天 -->
+      <section id="view-chat" class="view active">
+        <header class="view-header">
+          <div><h2>和洛天依聊天</h2><p class="muted small">数据只保存在这台电脑上 · 只调用你配置的外部模型 API</p></div>
+          <div class="header-actions">
+            <button id="btn-live2d" class="ghost">Live2D 显隐</button>
+            <button id="btn-call" class="ghost">📞 通话</button>
+          </div>
+        </header>
+        <div id="chat-messages" class="messages"></div>
+        <div id="typing-indicator" class="typing hidden">天依正在想怎么回复你…</div>
+        <div class="composer">
+          <div class="composer-tools">
+            <button id="btn-image" class="ghost small-btn">🖼 图片</button>
+            <button id="btn-voice" class="ghost small-btn">🎤 语音</button>
+            <button id="btn-touch-head" class="ghost small-btn">摸摸头</button>
+            <button id="btn-stop" class="ghost small-btn">⏹ 停止当前</button>
+            <input id="file-image" type="file" accept="image/*" hidden>
+          </div>
+          <div class="composer-row">
+            <textarea id="chat-input" rows="2" placeholder="和天依说点什么吧～（Enter 发送，Shift+Enter 换行）"></textarea>
+            <button id="btn-send" class="primary">发送</button>
+          </div>
+        </div>
+        <div id="call-overlay" class="overlay hidden">
+          <div class="call-card">
+            <h3>与洛天依通话中</h3>
+            <div id="call-status" class="muted">正在连接…</div>
+            <div id="call-timer" class="call-timer">00:00</div>
+            <div id="call-lines" class="call-lines"></div>
+            <div class="call-actions">
+              <button id="btn-mute" class="ghost">静音</button>
+              <button id="btn-hangup" class="danger">挂断</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 动态 -->
+      <section id="view-moments" class="view">
+        <header class="view-header"><h2>动态与日记</h2><button id="btn-moments-refresh" class="ghost">刷新</button></header>
+        <div class="card">
+          <textarea id="moment-input" rows="2" placeholder="分享此刻的心情吧～"></textarea>
+          <button id="btn-moment-publish" class="primary">发布动态</button>
+        </div>
+        <div id="moments-list" class="list"></div>
+      </section>
+
+      <!-- 世界任务 -->
+      <section id="view-world" class="view">
+        <header class="view-header"><div><h2>世界任务</h2><p class="muted small">每个自然日只在当天首次启动时并发执行一次；失败任务在当天后续启动时重试；不会在后台定时轮询。</p></div><button id="btn-world-refresh" class="ghost">刷新状态</button></header>
+        <div id="world-list" class="list"></div>
+      </section>
+
+      <!-- 记忆 -->
+      <section id="view-memory" class="view">
+        <header class="view-header"><h2>记忆与画像</h2><button id="btn-memory-refresh" class="ghost">刷新</button></header>
+        <div class="grid-2">
+          <div class="card">
+            <h3>用户画像</h3>
+            <textarea id="profile-input" rows="4" maxlength="200"></textarea>
+            <button id="btn-profile-save" class="primary">保存画像</button>
+            <h3 style="margin-top:18px">滚动摘要</h3>
+            <div id="summary-text" class="muted small"></div>
+            <div id="memory-stats" class="muted small" style="margin-top:8px"></div>
+            <div class="row" style="margin-top:10px">
+              <button id="btn-maintain" class="ghost small-btn">立即整理（摘要/画像）</button>
+              <button id="btn-rebuild" class="ghost small-btn">重建向量索引</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>相处偏好</h3>
+            <label>称呼<input id="pref-address" maxlength="160" placeholder="例如：阿洛（留空不约定）"></label>
+            <label>表达习惯<input id="pref-expression" maxlength="160"></label>
+            <label>相处愿望<input id="pref-wish" maxlength="160"></label>
+            <label>正式约定<input id="pref-proposal" maxlength="160"></label>
+            <div id="pref-pending" class="muted small"></div>
+            <button id="btn-pref-save" class="primary">保存偏好</button>
+          </div>
+        </div>
+        <h3>长期记忆</h3>
+        <div id="memory-list" class="list"></div>
+      </section>
+
+      <!-- 演唱 -->
+      <section id="view-singing" class="view">
+        <header class="view-header"><h2>歌曲与演唱</h2><button id="btn-singing-refresh" class="ghost">刷新曲库</button></header>
+        <div class="card">
+          <p class="muted small">在聊天里说「/唱 歌名」或「天依唱首歌吧」即可点歌。曲库目录放在数据目录的 <code>singing/luotianyi</code>（可在设置里改），兼容上游 Agent-Luo 的曲库格式（songs/歌名/歌名.json + mp3）。</p>
+          <div id="singing-path" class="muted small"></div>
+        </div>
+        <div id="singing-list" class="list"></div>
+        <h3>愿望清单（等待自动学歌）</h3>
+        <div id="wish-list" class="muted small"></div>
+      </section>
+
+      <!-- 设置 -->
+      <section id="view-settings" class="view">
+        <header class="view-header"><h2>设置</h2><button id="btn-settings-reload" class="ghost">重新载入</button></header>
+        <div class="card">
+          <h3>外观与体验</h3>
+          <div class="form-grid">
+            <label>主题<select id="cfg-theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+            <label>字号<input id="cfg-font" type="number" min="11" max="22"></label>
+            <label>TTS 音量<input id="cfg-volume" type="range" min="0" max="1" step="0.05"></label>
+            <label>TTS 语速<input id="cfg-speed" type="range" min="0.5" max="1.5" step="0.05"></label>
+            <label class="check"><input id="cfg-live2d" type="checkbox"> 显示 Live2D 舞台</label>
+            <label class="check"><input id="cfg-autoplay" type="checkbox"> 自动播放语音</label>
+            <label class="check"><input id="cfg-tray" type="checkbox"> 关闭窗口时最小化到托盘</label>
+          </div>
+        </div>
+        <div class="card">
+          <h3>模型与 API（OpenAI 兼容）</h3>
+          <p class="muted small">密钥只保存在本机配置文件中，不会显示在界面、日志或导出备份里；输入框留空表示保持原有密钥。</p>
+          <div id="providers"></div>
+          <div class="row"><button id="btn-save-models" class="primary">保存模型设置</button><button id="btn-test-chat" class="ghost">测试主对话</button><button id="btn-test-embedding" class="ghost">测试 Embedding</button></div>
+        </div>
+        <div class="card">
+          <h3>TTS（语音合成）</h3>
+          <div class="form-grid">
+            <label>后端<select id="cfg-tts-provider"><option value="openai">OpenAI 兼容 /audio/speech</option><option value="gpt_sovits">原生 GPT-SoVITS</option><option value="none">关闭语音</option></select></label>
+            <label>并发数<input id="cfg-tts-concurrency" type="number" min="1" max="8"></label>
+          </div>
+          <div id="tts-openai" class="subcard">
+            <h4>OpenAI 兼容</h4>
+            <div class="form-grid">
+              <label>Base URL<input id="tts-openai-url" placeholder="https://api.openai.com/v1"></label>
+              <label>API Key<input id="tts-openai-key" type="password" placeholder="留空保持不变"></label>
+              <label>模型<input id="tts-openai-model" placeholder="tts-1"></label>
+              <label>默认音色<input id="tts-openai-voice" placeholder="alloy"></label>
+              <label>格式<select id="tts-openai-format"><option>mp3</option><option>wav</option><option>opus</option><option>aac</option><option>flac</option></select></label>
+            </div>
+          </div>
+          <div id="tts-gsv" class="subcard hidden">
+            <h4>GPT-SoVITS</h4>
+            <div class="form-grid">
+              <label>接口版本<select id="tts-gsv-version"><option value="v2">api_v2.py（POST /tts）</option><option value="legacy">旧版 api.py（GET /api/tts）</option></select></label>
+              <label>Base URL<input id="tts-gsv-url" placeholder="http://127.0.0.1:9880"></label>
+              <label>参考音频路径<input id="tts-gsv-ref" placeholder="服务器可访问的参考音频路径"></label>
+              <label>参考文本<input id="tts-gsv-prompt"></label>
+              <label>文本语种<input id="tts-gsv-lang" placeholder="zh / auto"></label>
+              <label>分割方式<input id="tts-gsv-split" placeholder="cut5"></label>
+            </div>
+          </div>
+          <div class="row"><button id="btn-save-tts" class="primary">保存 TTS 设置</button><button id="btn-test-tts" class="ghost">试听</button></div>
+        </div>
+      </section>
+
+      <!-- 数据与关于 -->
+      <section id="view-data" class="view">
+        <header class="view-header"><h2>数据与关于</h2></header>
+        <div class="card">
+          <h3>导出备份 / 阅读副本</h3>
+          <div class="row">
+            <select id="export-scope"><option value="all">全部数据</option><option value="chat">仅聊天记录</option><option value="memory">仅记忆与动态</option></select>
+            <button id="btn-export-zip" class="primary">导出 ZIP 备份</button>
+            <button id="btn-export-md" class="ghost">导出 Markdown 阅读副本</button>
+            <button id="btn-export-txt" class="ghost">导出 TXT 阅读副本</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>导入备份</h3>
+          <div class="row"><button id="btn-import-pick" class="ghost">选择 ZIP 备份…</button></div>
+          <div id="import-preview" class="muted small"></div>
+          <div id="import-actions" class="row hidden"><button id="btn-import-merge" class="primary">合并导入（保留现有数据）</button><button id="btn-import-replace" class="danger">替换导入（先自动备份）</button></div>
+        </div>
+        <div class="card">
+          <h3>数据目录与日志</h3>
+          <div id="paths-box" class="muted small"></div>
+          <div class="row"><button id="btn-open-data" class="ghost small-btn">打开数据目录</button><button id="btn-open-logs" class="ghost small-btn">打开日志目录</button><button id="btn-reset" class="danger small-btn">清空全部个人数据…</button></div>
+        </div>
+        <div class="card">
+          <h3>关于 AgentLuo Lite</h3>
+          <p class="small">独立、单人、本地优先的洛天依桌面伴侣。没有账号、没有远程服务器、没有本地 HTTP/WS 监听。人设与提示词、Live2D 资源复用自 <code>SheepLiu712/Agent-LuoTianyi</code>（dev@62009fe，MIT），Live2D 模型与 Cubism Core 遵循各自许可（见 assets/licenses）。</p>
+          <p class="small muted">外部模型、TTS、地图、VCPedia、B站、QQ 音乐等真实接口需要各自配置与授权；未配置时会给出明确提示。</p>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div id="toasts" class="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>
+

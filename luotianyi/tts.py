@@ -285,6 +285,11 @@ class TTSService:
             provider = self.provider()
             if isinstance(provider, OpenAITTSProvider):
                 provider._configured()
+                key = str(self._config.get("tts.openai.api_key") or "").strip()
+                base = str(self._config.get("tts.openai.base_url") or "").lower()
+                local = any(host in base for host in ("127.0.0.1", "localhost", "[::1]"))
+                if not key and not local:
+                    return False
             elif isinstance(provider, GPTSoVITSProvider):
                 provider._base()
                 if str(self._config.get("tts.gpt_sovits.api_version") or "v2") == "legacy":

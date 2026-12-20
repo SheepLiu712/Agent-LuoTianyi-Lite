@@ -370,6 +370,12 @@ class Engine:
         data = base64.b64decode(raw.split(",")[-1] if raw.startswith("data:") else raw, validate=True)
         return await self.send_voice(data, p.get("mime_type"), p.get("duration_ms"))
 
+    async def _m_media_info(self, p: dict[str, Any]) -> Any:
+        record = self.media.get(str(p.get("media_id") or ""))
+        if record is None:
+            raise ValueError("媒体不存在")
+        return record
+
     async def _m_moments_list(self, p: dict[str, Any]) -> Any:
         return self.moments.list_posts(limit=int(p.get("limit") or 50), before=p.get("before"))
 
