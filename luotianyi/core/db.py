@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS messages (
     kind TEXT NOT NULL DEFAULT 'text',
     content TEXT NOT NULL DEFAULT '',
     model_content TEXT NOT NULL DEFAULT '',
+    sound_content TEXT,
     tone TEXT,
     expression TEXT,
     round_id TEXT,
@@ -382,4 +383,3 @@ class Database:
 
     def __exit__(self, *_: object) -> None:
         self.close()
-

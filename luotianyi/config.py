@@ -148,6 +148,7 @@ def build_default_config() -> dict[str, Any]:
         },
         "conversation": {
             "context_message_limit": 60,
+            "reply_profile": "reply_glm_v471",
             "welcome_enabled": True,
             "welcome_messages": [
                 "你好呀，我是洛天依～今天过得怎么样？",
