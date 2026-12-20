@@ -2,6 +2,13 @@
 
 独立、单人、本地优先的 **洛天依** 桌面伴侣 —— 基于 [SheepLiu712/Agent-LuoTianyi](https://github.com/SheepLiu712/Agent-LuoTianyi) 的 `dev` 分支（`62009fe`）重新整理的 **Lite 版**。
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-lightgrey.svg)
+[![GitHub](https://img.shields.io/badge/GitHub-jinyiwei2012%2FAgent--LuoTianyi--Lite-181717?logo=github)](https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite)
+
+> 仓库地址：<https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite>（默认分支 `dev`）
+
 - **没有账号系统、注册、邀请码、JWT、管理台或远程服务器连接**
 - **不启动本地 HTTP/WS 服务、不监听任何端口**（单一应用 + 单一 Python 引擎线程；QtWebEngine 会拉起一个渲染辅助进程 `QtWebEngineProcess.exe`）
 - **TTS 全部走 API**：同时支持 OpenAI 兼容 `/audio/speech` 与原生 GPT-SoVITS `api_v2.py`（并兼容旧版 `api.py`），不再加载本地 GPT-SoVITS 模型
@@ -15,14 +22,19 @@
 
 ## 1. 快速开始
 
-环境：Windows 10/11 x64，Python 3.10（本机使用 conda `agent` 环境）：
+环境：Windows 10/11 x64，Python 3.10+（已在 Windows 11 x64 + Python 3.10.21 + PySide6 6.9.2 下验证）。
 
 ```powershell
-$py = "C:\Users\Administrator\.conda\envs\agent\python.exe"
-cd C:\Users\Administrator\Desktop\agentluo-lite
-& $py -m pip install -e .
-& $py -m luotianyi
+git clone -b dev https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite.git
+cd Agent-LuoTianyi-Lite
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -e .
+python -m luotianyi
 ```
+
+如果使用已有的 conda / 虚拟环境，激活后把 `python` 换成对应解释器即可。首次安装 PySide6 体积较大，请耐心等待下载；Live2D 模型与舞台资源已随仓库提供，无需另外下载。
 
 首次启动会：
 
@@ -173,11 +185,11 @@ scripts/       check.py smoke_desktop.py package.ps1
 
 ## 6. 验证
 
-统一解释器：`C:\Users\Administrator\.conda\envs\agent\python.exe`（Python 3.10.21 / PySide6 6.9.2）。
+在项目环境中执行（本轮验证环境：Windows 11 x64、Python 3.10.21、PySide6 6.9.2）：
 
 ```powershell
-& $py scripts\check.py                 # compileall + pytest
-& $py scripts\smoke_desktop.py         # 真实桌面窗口：桥就绪 + Live2D 加载 + 表情调用 + 零监听端口
+python scripts\check.py                 # compileall + pytest
+python scripts\smoke_desktop.py         # 真实桌面窗口：桥就绪 + Live2D 加载 + 表情调用 + 零监听端口
 ```
 
 本轮验证结果（2026-12-20，详见 `docs/verification.md`）：
@@ -206,3 +218,5 @@ scripts/       check.py smoke_desktop.py package.ps1
 
 感谢上游 [Agent-LuoTianyi](https://github.com/SheepLiu712/Agent-LuoTianyi) 项目及所有贡献者。
 
+- 本项目仓库：<https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite>
+- 上游仓库：<https://github.com/SheepLiu712/Agent-LuoTianyi>（基准 `dev@62009fe`）

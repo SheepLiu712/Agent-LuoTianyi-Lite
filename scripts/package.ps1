@@ -1,5 +1,5 @@
 param(
-    [string]$Python = "C:\Users\Administrator\.conda\envs\agent\python.exe",
+    [string]$Python = "python",
     [string]$Name = "AgentLuoLite",
     [switch]$Console
 )
@@ -21,4 +21,3 @@ $mode = if ($Console) { "--console" } else { "--windowed" }
     "luotianyi/__main__.py"
 
 Write-Output "若打包成功，产物位于 dist\$Name\。请按 README 的打包验收清单在干净 Windows 环境验证。"
-
