@@ -359,7 +359,7 @@ class MomentsService:
             if not row["content"].strip():
                 continue
             targets.setdefault(row["id"], {"kind": "comment", "post_id": row["dynamic_id"], "target_id": row["id"], "created_at": row["created_at"]})
-        return sorted(targets.values(), key=lambda t: (t["created_at"], t["target_id"]))
+        return sorted(targets.values(), key=lambda t: (t["created_at"], 0 if t["kind"] == "post" else 1, t["target_id"]))
 
     def pending_for_memory(self, post_limit: int = 10, comment_limit: int = 20) -> list[dict[str, Any]]:
         posts = self.db.query(
