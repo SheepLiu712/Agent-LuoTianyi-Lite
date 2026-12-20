@@ -1,0 +1,177 @@
+"""统一音频播放器：朗读、点唱、触摸预制音与历史语音共用一路 QMediaPlayer。"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+
+log = logging.getLogger(__name__)
+
+
+class AudioController(QObject):
+    """收到核心 play 事件后播放本地文件；只在自然播完或失败时回报一次终态。"""
+
+    finished = Signal(str, str)  # play_id, status(completed/failed)
+    progress = Signal(str, int, int)  # play_id, position_ms, duration_ms
+    started = Signal(str)
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._player = QMediaPlayer(self)
+        self._output = QAudioOutput(self)
+        self._player.setAudioOutput(self._output)
+        self._volume = 0.8
+        self._output.setVolume(self._volume)
+        self._current: dict[str, Any] | None = None
+        self._local = False
+        self._manual_stop = False
+        self._reported = True
+        self._player.mediaStatusChanged.connect(self._on_media_status)
+        self._player.errorOccurred.connect(self._on_error)
+        self._player.positionChanged.connect(self._on_position)
+        self._player.durationChanged.connect(self._on_duration)
+        self._player.playbackStateChanged.connect(self._on_state)
+
+    # ------------------------------------------------------------------ 控制
+    def set_volume(self, volume: float) -> None:
+        self._volume = max(0.0, min(1.0, float(volume)))
+        self._output.setVolume(self._volume)
+
+    @property
+    def volume(self) -> float:
+        return self._volume
+
+    @property
+    def is_playing(self) -> bool:
+        return self._player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    @property
+    def current_play_id(self) -> str:
+        return str((self._current or {}).get("play_id") or "")
+
+    def play_event(self, event: dict[str, Any]) -> None:
+        self.play_file(
+            str(event.get("audio_path") or ""),
+            play_id=str(event.get("play_id") or ""),
+            local=False,
+            event=event,
+        )
+
+    def play_local(self, path: str, *, title: str = "") -> str:
+        play_id = "local-" + Path(path).stem[:24] + "-" + str(id(path))
+        self.play_file(path, play_id=play_id, local=True, event={"kind": "history", "title": title})
+        return play_id
+
+    def play_file(self, path: str, *, play_id: str, local: bool, event: dict[str, Any]) -> None:
+        self._manual_stop = True
+        self._stop_player_silently()
+        self._manual_stop = False
+        target = Path(path)
+        if not play_id or not path or not target.is_file():
+            # 音频缺失：朗读缓存缺失不自动重新合成，直接回报失败
+            self._current = {"play_id": play_id, "kind": event.get("kind"), "truth": False}
+            self._reported = False
+            self._local = local
+            self._manual_stop = False
+            self._player.setSource(QUrl())
+            if not local and play_id:
+                self._finish("failed", delay_by_event_loop=True)
+            return
+        self._current = {"play_id": play_id, "kind": event.get("kind"), "truth": False, "path": str(target), "event": event}
+        self._local = local
+        self._manual_stop = False
+        self._reported = False
+        self._player.setSource(QUrl.fromLocalFile(str(target)))
+        self._player.setPosition(0)
+        self._player.play()
+        if not local:
+            self.started.emit(play_id)
+
+    def stop(self, play_id: str | None = None) -> None:
+        """核心要求停音（停止按钮/入托盘/切换档案）。不回报 completed。"""
+        if not self._current:
+            if play_id and self._current is None:
+                self._player.stop()
+            return
+        if play_id and self._current.get("play_id") != play_id and self._current.get("play_id") not in (None, ""):
+            return
+        self._manual_stop = True
+        self._current = None
+        self._reported = True
+        self._stop_player_silently()
+
+    def _stop_player_silently(self) -> None:
+        try:
+            self._player.stop()
+            self._player.setSource(QUrl())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def shutdown(self) -> None:
+        self._manual_stop = True
+        self._reported = True
+        self._current = None
+        self._stop_player_silently()
+
+    # ------------------------------------------------------------------ 播放器回调
+    def _finish(self, status: str, *, delay_by_event_loop: bool = False) -> None:
+        if self._current is None or self._reported:
+            return
+        self._reported = True
+        play_id = str(self._current.get("play_id") or "")
+        local = self._local
+        current = self._current
+        self._current = None
+        if not local and play_id:
+            if delay_by_event_loop:
+                from PySide6.QtCore import QTimer
+
+                QTimer.singleShot(0, lambda pid=play_id, st=status: self.finished.emit(pid, st))
+            else:
+                self.finished.emit(play_id, status)
+        elif local:
+            self.progress.emit(play_id, 0, 0)
+        _ = current
+
+    def _on_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
+        if self._current is None or self._manual_stop:
+            return
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._finish("completed")
+        elif status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self._finish("failed")
+
+    def _on_error(self, error: QMediaPlayer.Error, error_string: str = "") -> None:
+        if error != QMediaPlayer.Error.NoError:
+            log.info("音频播放错误：%s", error_string or int(error))
+            if self._current is not None and not self._manual_stop:
+                self._finish("failed")
+
+    def _on_state(self, state: QMediaPlayer.PlaybackState) -> None:
+        if state == QMediaPlayer.PlaybackState.StoppedState and self._current is not None and not self._manual_stop:
+            # Stopped 可能是自然结束或错误；由 EndOfMedia/errorOccurred 判定。若播放器静默停止且未回报，延迟兜底。
+            status = self._player.mediaStatus()
+            if status in (QMediaPlayer.MediaStatus.EndOfMedia, QMediaPlayer.MediaStatus.InvalidMedia):
+                return
+            from PySide6.QtCore import QTimer
+
+            current = self._current
+
+            def fallback() -> None:
+                if self._current is current and not self._manual_stop and not self._reported:
+                    self._finish("completed" if self._player.position() > 0 else "failed")
+
+            QTimer.singleShot(120, fallback)
+
+    def _on_position(self, position: int) -> None:
+        if self._current is not None:
+            duration = self._player.duration()
+            self.progress.emit(str(self._current.get("play_id") or ""), int(position), int(duration or 0))
+
+    def _on_duration(self, duration: int) -> None:
+        if self._current is not None:
+            self.progress.emit(str(self._current.get("play_id") or ""), int(self._player.position()), int(duration or 0))

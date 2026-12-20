@@ -1,222 +1,105 @@
-# AgentLuo Lite
+# AgentluoChat-Lite
 
-独立、单人、本地优先的 **洛天依** 桌面伴侣 —— 基于 [SheepLiu712/Agent-LuoTianyi](https://github.com/SheepLiu712/Agent-LuoTianyi) 的 `dev` 分支（`62009fe`）重新整理的 **Lite 版**。
+独立、单用户、本地优先的 Windows 桌面聊天程序，按 `docs/spec/AgentluoChat-Lite/` 的规格实现
+（原项目数据一次性导入、长期回忆、动态/私密日记、主动发言、朗读与固定曲库）。
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)
-![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-lightgrey.svg)
-[![GitHub](https://img.shields.io/badge/GitHub-jinyiwei2012%2FAgent--LuoTianyi--Lite-181717?logo=github)](https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite)
+- **形态**：PySide6 Widgets 桌面窗口 + 原生 Live2D（`live2d-py`），单一 Python 进程与进程内事件循环；不启动本地服务、不监听端口。
+- **边界**：不含账号/登录/麦克风/录音/实时通话/自动学歌/外部采集/自动更新/主动普通动态；动态检查仅对用户新帖或新评论回应。
+- **数据**：安装根目录下 `data/` 本地保存；密钥使用 Windows DPAPI 加密并绑定服务地址；备份、日志、缓存与索引分离。
+- **分支**：`feat/agentluochat-lite`。仓库里保留的 `luotianyi/`、`assets/` 与 `tests/test_*.py` 属于此前 `dev` 旧实现参考，新的安装入口与测试以 `src/agentluo_lite/`、`tests/agentluochat/`、`tools/` 为准。
 
-> 仓库地址：<https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite>（默认分支 `dev`）
+> ⚠️ 随包资源（Live2D 模型、参考音频、预制触摸语音、固定歌曲资料与两首裁剪唱段）来自旧仓库/上游，**公开分发前需逐项确认许可与权利**，详见 [`NOTICE.md`](NOTICE.md)。本分支当前仅保留在本地，未提交、未推送。
 
-- **没有账号系统、注册、邀请码、JWT、管理台或远程服务器连接**
-- **不启动本地 HTTP/WS 服务、不监听任何端口**（单一应用 + 单一 Python 引擎线程；QtWebEngine 会拉起一个渲染辅助进程 `QtWebEngineProcess.exe`）
-- **TTS 全部走 API**：同时支持 OpenAI 兼容 `/audio/speech` 与原生 GPT-SoVITS `api_v2.py`（并兼容旧版 `api.py`），不再加载本地 GPT-SoVITS 模型
-- **记忆方案 B**：SQLite 正本 + OpenAI 兼容 `/embeddings` 语义召回 + 关键词 BM25 风格双路 RRF
-- **全部世界任务保留**：不再凌晨定时/轮询，改为**每个自然日严格在当天首次启动时并发执行**；当天失败的任务在后续启动时重试，成功的不重复；跨日不重启不自动触发；保留手动「立即刷新」
-- **上游除账号/远程通讯外的用户功能全部保留**：见下方功能清单；需要外部密钥/重型资源的功能会明确提示缺项
+## 快速开始（开发/本机运行）
 
-> 详细调研与架构取舍见 `docs/research/`、`docs/plan.md` 与 `AI_DECISIONS.md`。
-
----
-
-## 1. 快速开始
-
-环境：Windows 10/11 x64，Python 3.10+（已在 Windows 11 x64 + Python 3.10.21 + PySide6 6.9.2 下验证）。
+环境：Windows 10/11 x64、Python 3.10、PySide6 6.9+、PyOpenGL、ChromaDB 1.x、`live2d-py` 0.6.0（Windows）。
 
 ```powershell
-git clone -b dev https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite.git
-cd Agent-LuoTianyi-Lite
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -e .
-python -m luotianyi
+# 在已安装依赖的 conda 环境（示例：agent）中
+$env:PYTHONPATH = "src"
+python -m agentluo_lite
+# 或者安装为可编辑包后
+python -m pip install -e ".[dev,tools]"
+agentluo-lite
 ```
 
-如果使用已有的 conda / 虚拟环境，激活后把 `python` 换成对应解释器即可。首次安装 PySide6 体积较大，请耐心等待下载；Live2D 模型与舞台资源已随仓库提供，无需另外下载。
+`python -m agentluo_lite` 默认把仓库根（或 PyInstaller 可执行文件所在目录）作为安装根；`--root <目录>` 或环境变量 `AGENTLUO_CHAT_ROOT` 可覆盖。
+首次启动可选择：空白起步、导入原项目 v2 完整包、恢复 Lite 整档备份（之后只要档案仍为空，也可在设置→档案与备份中重新进入导入）。
 
-首次启动会：
+> 没有模型密钥也能启动、查看历史、管理档案与设置；此时输入框会提示先配置聊天模型。
 
-1. 创建数据目录 `%APPDATA%\AgentLuo-Lite`（可用 `--data-dir <目录>` 或环境变量 `AGENTLUO_LITE_HOME` 覆盖）
-2. 打开原生桌面窗口（左侧为本地网页界面，右侧为 Live2D 舞台），显示两条欢迎语
-3. 在后台检查当天世界任务（只检查这一次；不注册任何世界任务定时器）
+## 模型配置
 
-### 命令行参数
+在「设置 → 模型与朗读」中：
 
-| 参数 | 说明 |
-|---|---|
-| `--data-dir <目录>` | 覆盖用户数据目录 |
-| `--smoke` | 启动后自动验证 QWebChannel 桥 + Live2D 加载 + 表情切换，然后退出（返回码 0/1） |
-| `--screenshot <png>` | 冒烟结束时保存窗口截图 |
+- **百炼一键配置**：填写 API Key（以及 TTS 需要的业务空间编号，可选），按默认配置六类模型：
+  | 用途 | 默认模型 |
+  |---|---|
+  | 聊天 | `glm-5.2` |
+  | 功能（点歌判断/选曲、摘要、画像、动态回复、日记） | `qwen3.8-flash` |
+  | 图片理解 | `qwen3-vl-plus` |
+  | 语音合成（TTS） | `qwen-audio-3.1-tts-next`（`{workspace}.cn-beijing.maas.aliyuncs.com` 百炼音频生成接口） |
+  | 文本向量化 | `text-embedding-v4` |
+  | 检索重排 | `qwen3.7-text-rerank` |
+- **手动配置**：逐用途填写兼容 OpenAI 接口的地址、模型名和密钥（TTS 为百炼音频生成，重排为 DashScope rerank 接口）。
+- **保存 ≠ 验证**：保存只记录配置并清空旧验证状态；点“验证（可能计费）”才会发真实请求。失败不会自动切换服务、模型或密钥。
+- **密钥**：以 Windows DPAPI（CurrentUser）加密保存于 `data/secrets/secrets.json`，并与服务地址绑定；修改地址会移除旧密钥，只有填入新密钥才会重新保存。界面从不回显密钥，日志过滤常见令牌格式。换电脑需重新填写密钥。
 
-### 配置模型（必须）
+## 功能速览
 
-打开桌面端「设置」页填写，或直接编辑 `%APPDATA%\AgentLuo-Lite\config.json`。所有模型都使用 **OpenAI 兼容接口**：
+- **聊天与图片**：文字/图片聊天；选图即发（原图原字节入档，识图使用内存中压缩副本）；同一批消息按“新输入后 1 秒 / 最近打字后 10 秒 / 选图最长 60 秒”等待并等全部图片理解完成；首段正式显示前新输入、打字或开始选图可取消未交付生成并把未消费消息并入下一批；首段显示后普通输入不可撤销；已显示段先写入历史并更新界面/表情，有声音时必须等实际播放结束（或停止/失败）才交付下一段；未显示草稿不落库、不进记忆/备份；停止/进托盘会取消本轮余下声音，余下文字继续显示且不补播；失败图片保留原位并标记，只有失败图片时不生成回复。
+- **朗读与点唱**：首次启用 TTS 会先说明上传参考音频与台词、可能计费与临时文件处理，确认后才开启。手动/自动朗读、点唱片段、触摸预制音和历史语音共用同一播放器；关自动朗读不影响点唱与手动回放。曲库为只读固定包：询问会唱什么只介绍能力；点名会唱的歌会播放已校验唱段、同步歌词与唱歌表情；只有资料的歌明确不能唱，不学习、不下载、不承诺。音频缺失不会自动重新合成。
+- **主动发言**：沉默 30 秒、热度半衰期 60 秒、阈值 0.5；新有效输入恢复一次机会，关闭开关取消机会，重开不重建；驻留/托盘静音只提示，不自动合成或播放。
+- **动态**：约每 240 秒检查待处理用户帖/评论；天依对原帖和评论都可回复或明确不回复，状态区分为已回复/明确不回应/处理失败；失败不伪装沉默且不无限重试；新内容进入记忆与是否回复分开记录；旧帖与新评论分离处理（导入的旧帖只读、已读、不追评，但用户在旧帖下新发的评论仍会正常处理）。
+- **私密日记**：按北京时间；当天 22 点起、当天正式已显示消息（排除只读/未显示草稿）达到 50 条且未尝试时冻结当日材料生成一次；写成后当天不追加、不可评论、按目标日期幂等；当晚未写成且最终达标，仅次日首次启动或持续运行跨零点补试一次，第三天起不补；导入/恢复本身不触发写作。
+- **长期回忆**：`memory.sqlite` 正本 + Chroma 本地向量 + BM25 关键词 + DashScope 重排。未启用/未配齐/未建索引/版本不符/损坏/建立中时明确不可用，但历史、摘要、画像照常工作。首次启用、恢复备份后、更换向量模型时需用户确认再后台建立索引（稳定快照 → 补齐期间新增 → 核验后切换）；更换重排模型无需重建向量。退出不自动续跑付费建索引任务。索引建立后新增的正本条目仍可被关键词命中，重建时补齐向量。
+- **偏好**：关系/称呼/表达风格/性格特点/补充背景五项保存后从下一次生成生效，统一注入聊天、主动发言、动态回复与日记；历史/摘要/画像不覆盖当前偏好。
+- **原项目 v2 导入**：只接受 `agentluo-data` v2、`scope=all` 的 ZIP 或同结构目录；仅空档案（仅填过模型配置仍可）；校验 manifest/data/媒体哈希、归属、评论父链、记忆引用与动态材料；预览取消或失败不占机会；导入后旧消息/旧动态/旧评论/通话记录只读，媒体原件与通话概要保留，称呼（`nickname`/`address`）与表达风格（`speaking_style`/`expression`）映射到偏好，关系留空；全程不调用模型；成功导入或恢复过后关闭入口。
+- **Lite 整档备份/恢复**：ZIP 内 `manifest.json` 列出格式、两库版本、路径、大小与 sha256；用 SQLite 一致性快照与固定媒体原件；只含聊天库、记忆库、设置与关联媒体（含头像）；排除密钥、缓存、索引、日志、随包资源。恢复前只读校验与预览，确认后写入全新档案目录并原子切换 `current`，失败保留旧档；恢复后需用户确认才重建索引。
+- **托盘与退出**：首次关窗说明仍在后台运行并驻留托盘、静音；托盘可返回或明确退出。退出会停止播放、取消生成与调度、本地记录已显示段并标记未答复的待处理/中断消息，不调用摘要/画像模型；重启不自动续答、不补发主动消息。单实例互斥，重复启动会唤起已有窗口。
 
-| 用途（`providers.*`） | 默认基址 | 默认模型 | 说明 |
-|---|---|---|---|
-| `chat` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `glm-5.2`（可改任意兼容模型） | 主对话，流式 `/chat/completions` |
-| `assist` | 继承 `chat` 的 `base_url`/`api_key` | `qwen3.8-flash` | 摘要、画像、动态、日记、城市漫步、世界任务等 |
-| `embedding` | 继承 `chat` | `text-embedding-v4`，`dimensions: 1024` | 记忆语义召回 `/embeddings` |
-| `vision` | 继承 `chat` | `qwen3-vl-plus` | 图片理解（`image_url` data URI） |
-| `audio` | 继承 `chat` | `qwen3.8-omni-flash` | 语音理解（`input_audio`） |
-| `realtime` | `wss://dashscope.aliyuncs.com/api-ws/v1/realtime` | `qwen3.5-omni-plus-realtime` | 实时通话（Qwen Realtime，模型名必须含 `realtime`） |
-
-`api_key` 只保存在本机 `config.json`；界面只显示「已设置/未设置」，留空保存会保留旧值，不会回传、写日志或进入导出备份。`assist`/`embedding`/`vision`/`audio`/`realtime` 未单独填写 `base_url`/`api_key` 时自动继承主对话设置。
-
-### 配置 TTS
-
-「设置 → TTS」页选择后端：
-
-**A. OpenAI 兼容 `/audio/speech`**
-- `base_url`（如 `https://api.openai.com/v1`、本地兼容服务）、`api_key`、`model`、`voice`、`response_format`、`speed`
-- 可选 `tone_voices`：按语气（`happy`/`tender`/`sad`/`angry`）覆盖音色
-- 请求：`POST {base_url}/audio/speech`，`{model, input, voice, response_format, speed}`
-
-**B. 原生 GPT-SoVITS**（远程/本机运行的 GPT-SoVITS 服务，不是内嵌模型）
-- `api_version`：`v2`（`api_v2.py`）或 `legacy`（旧版 `api.py`）
-- `base_url`（默认 `http://127.0.0.1:9880`）、`ref_audio_path`、`prompt_text`、`text_lang`、`prompt_lang`、`text_split_method`、`media_type`、`speed_factor` 等
-- `api_version=v2`：`POST {base_url}/tts`，JSON 字段 `text/text_lang/ref_audio_path/prompt_text/prompt_lang/text_split_method/media_type/streaming_mode/speed_factor/top_k/top_p/temperature`
-- `api_version=legacy`：`GET {base_url}/api/tts`，参数 `text/text_language/refer_wav_path/prompt_text/prompt_language/cut_punc`（自动使用 `legacy.*` 或顶层同名字段）
-- 可选 `tone_refs`：按语气（`happy`/`tender`/`sad`/`angry`）覆盖参考音频与参考文本
-
-合成按句并发（`tts.concurrency`，默认 2），结果缓存在 `data/audio/`；文字始终先显示，TTS 失败不会阻塞聊天，界面提供「重试」。
-
----
-
-## 2. 功能清单
-
-| 功能 | 说明 |
-|---|---|
-| 文本聊天 | 流式 SSE 回复、按标点分句、`[语气]正文` 协议、括号动作仅显示不朗读、新消息打断上一轮并保留已交付前缀 |
-| Live2D 舞台 | 复用上游 `assets/live2d/`（Cubism Web / pixi）；表情随回复切换、音频播放时口型驱动、触摸命中经 QWebChannel 回传 |
-| 语音 TTS | 双后端 API（见上）、按句并发、缓存、自动播放、试听、重试 |
-| 记忆（方案 B） | 原文轮次写入（用户/角色两侧、来源幂等）、SQLite 正本、后台向量索引（OpenAI 兼容 embedding）、关键词 BM25 + 向量 RRF 融合、同轮补全、近期去重、预算截断提示；embedding 查询失败自动降级为关键词并明确标记 |
-| 摘要与画像 | 超阈值滚动摘要（保留最近 N 条，版本校验）；用户画像只采信用户原话、`correct/add`+引文校验、200 字上限、抽取式压缩；后台维护不阻塞聊天 |
-| 相处偏好 | 称呼/表达习惯/相处愿望直接保存；相处约定提议经辅助模型审核（无模型时进入待审核，不静默生效）；生效内容与规则注入提示词 |
-| 动态 / 评论 / 日记 | 用户发动态与评论、角色动态与幂等回复、未读红点；私密日记（前一天素材、不可评论、幂等 source） |
-| 图片输入 | 本地选图/粘贴 → Pillow 校验与压缩 → 本地媒体库；配置视觉模型时生成 `[一张图片]:描述` 进入上下文，未配置仍可保存与显示并标注无法识别 |
-| 语音消息 | 录音（16k WAV）→ 本地媒体库与回放 → 配置音频模型时转写/情绪/声音描述；未配置保留消息并标注 |
-| 演唱 | 兼容上游曲库格式（`songs/歌名/歌名.json` + `.cleaned.mp3`/`.mp3`）；`/唱 歌名`、聊天意图选歌、曲库缺失登记愿望清单（`metadata.json` 兼容上游）；唱段按最久未唱轮换；QMediaPlayer 切片播放 |
-| 自动学歌 | 保留任务与愿望队列；`world.tasks.auto_song_learner.{resource_dir,song_learner_dir,credential_file}` 指向上游 `run_song_workflow.py` 与 1.5GB 模型 + `qqmusic-api-python` 凭证后以子进程运行（`[SEGMENT]`→LLM 分段→`[RESULT]`→`new_song` 事件 + 学会新歌动态 + 记忆）；缺组件时任务返回明确失败原因且不影响其他功能 |
-| 实时通话 | 进程内直连 Qwen Realtime（`session.update`、PCM16 16k 上行、VAD 打断取消回复、`lookup_call_memory` 函数调用、文本输出 + 本地 TTS 24k PCM 播放、时间提醒、挂断摘要与 `call_records`）；缺 key/TTS 时按钮给出具体原因 |
-| 城市漫步 | 高德地理编码/周边搜索/步行路线/地点详情 + LLM 选址/见闻/动态文案；报告 JSON 原子写回、`travel` 事件、城市漫步记忆、角色动态 source 幂等；概率抽样未中记为业务跳过，缺 Key 记为失败可在当天后续启动重试 |
-| B站官方动态同步 | 拉取空间动态、cookie 文件可选、已见去重缓存、LLM 解析活动并回退规则、事件库按标题+日期（±2 天）去重 |
-| VCPedia 新歌知识 | 抓取当年模板解析歌名 → 逐曲抓取 wikitext 启发式提取简介/歌词 → `knowledge_songs` 表 + 歌曲语义记忆；已收录跳过 |
-| QQ 凭据刷新 | 未配置凭据时业务跳过；有凭据且安装 `qqmusic-api-python` 才尝试刷新，未临期不请求 |
-| 过期事件清理 | 清理非周期/非 user 来源的过期事件（软删除，幂等） |
-| 首次欢迎 / 主动发言 / 事件提醒 | 首次欢迎两条；空闲计时+热度概率的主动话题；到期事件每日每事件一次提醒 |
-| 数据备份 | 自有 `agentluo-lite-data` v2 ZIP（含媒体、sha256 校验）；Markdown/TXT 阅读副本；预览、合并导入、替换导入前自动备份；清空数据前自动备份 |
-| 头像 / 主题 / 托盘 | 本地头像上传/恢复、浅色/深色/跟随系统、字号/音量/语速、关闭到托盘与单实例锁 |
-
----
-
-## 3. 世界任务首次启动语义
-
-- 8 个任务：`bili_dynamic_fetcher`、`dynamic_interaction`、`diary`、`citywalk`、`song_knowledge`、`auto_song_learner`、`qq_music_credential_refresh`、`expired_event_cleanup`。
-- 调度表：`world_task_runs(local_date, task_key, status, attempts, last_error, started_at, finished_at, detail_json, outcome)`。
-- 应用启动时 `WorldScheduler.check_on_startup()` 只调用一次：按本地自然日（默认 `Asia/Shanghai`）并发执行 `status` 不存在 / `failed` / `running`（视为上次崩溃遗留）的已启用任务。
-- 任务返回 `Outcome`：`success`（含业务性 `Outcome.skipped`，例如城市漫步概率未中、没有待学愿望、无待处理动态）当天视为完成不重试；`failed` 或抛异常写入失败原因，当天后续启动时重试。
-- **没有**午夜定时、4 点定时或 240s/21600s 轮询；进程跨日不重启不会触发；次日首次启动开启新一轮。
-- 手动「立即刷新」绕过当天 `success` 状态并单飞（同一任务不在两个协程中同时执行），同时更新当天记录。
-
----
-
-## 4. 数据目录与隐私
-
-默认 `%APPDATA%\AgentLuo-Lite\`：
+## 本地数据布局
 
 ```
-config.json                 配置与 API Key（本机明文 JSON，请勿分享）
-data/agentluo-lite.db       单一 SQLite（WAL）：消息、记忆、动态、事件、媒体索引、世界任务记录等
-data/media/<id>/            图片/语音/头像文件
-data/audio/                 TTS 缓存
-data/singing/luotianyi/     曲库（songs/ + metadata.json，可改 singing.resource_path）
-data/citywalk_reports/      城市漫步报告 JSON
-backups/                    导出与替换/重置前自动备份
-logs/agentluo-lite.log      轮转日志（不记录 API Key）
-cache/webengine/            QtWebEngine 持久化存储与缓存
+<安装根>/
+├─ resources/                     只读随包资源（模型、提示词、参考音频、歌曲包等）
+└─ data/
+   ├─ current                    当前档案版本名的原子指针
+   ├─ profiles/<version>/
+   │  ├─ chat.sqlite             聊天、轮次、摘要、画像、动态、已读、通话记录、日记状态
+   │  ├─ memory.sqlite           长期记忆正本与分片
+   │  ├─ media/                  原图、头像、导入的历史语音等原件
+   │  └─ settings.json           非敏感设置（模型地址/名称、偏好、开关、头像引用）
+   ├─ secrets/secrets.json       DPAPI 加密密钥（绑定服务地址，不进备份）
+   ├─ indexes/<version>/         Chroma 索引与 index_meta.json（可重建，不进备份）
+   ├─ cache/<version>/tts/       朗读合成缓存（可清理，不进备份）
+   ├─ logs/app.log               脱敏本地日志
+   └─ ui_state.ini               首次引导/托盘提示已读标记
 ```
 
-- 无 `user_id` 隔离列、无账号、无登录、无远程同步。
-- 密钥字段：`providers.*.api_key`、`tts.openai.api_key`、`world.tasks.citywalk.amap_key`（以及可选的 `bili_dynamic_fetcher.cookie_file`、`auto_song_learner.credential_file` 文件）。
-- 导入格式：仅接受 AgentLuo Lite 自身导出的 `agentluo-lite-data` v2；上游服务端 `agentluo-data` 归档会被明确拒绝（字段映射不同，未实现兼容导入）。
-
----
-
-## 5. 架构
-
-```
-PySide6 主线程（luotianyi/desktop/）
-  QApplication / MainWindow / QSystemTrayIcon / QMediaPlayer / QFileDialog / 单实例锁
-  QWebEngineView(assets/ui) + QWebEngineView(assets/live2d)
-  QWebChannel "bridge"：request/response + event 推送（白名单方法）
-        │ asyncio.run_coroutine_threadsafe / Qt 跨线程信号
-引擎线程（luotianyi/engine.py）
-  Engine.dispatch(method, params) → ChatService / MomentsService / MemoryService /
-  MaintenanceService / PreferencesService / SingingService / MediaStore /
-  CallService / TransferService / WorldScheduler / ProactiveService
-  ├─ attachments/表达解析（reply_text.py，移植自上游 MIT 实现）
-  └─ 世界任务（luotianyi/world/）
-本地数据：SQLite + 文件
-```
-
-目录速览：
-
-```
-luotianyi/
-  __main__.py  engine.py  config.py  app_paths.py  prompts.py  reply_text.py  tts.py
-  chat.py  memory.py  maintenance.py  moments.py  preferences.py  proactive.py
-  core/        db.py llm.py events.py activity.py timeutil.py jsonutil.py
-  world/       scheduler.py tasks_core.py tasks_more.py
-  features/    media.py singing.py transfer.py call.py
-  desktop/     app.py bridge.py audio.py
-assets/
-  ui/          index.html style.css app.js
-  live2d/      上游 Live2D 页面/JS/模型（许可见 NOTICE.md）
-  prompts/ persona/ prepared_speech/ licenses/
-tests/         93 个离线测试
-docs/          plan.md research/ verification.md
-scripts/       check.py smoke_desktop.py package.ps1
-```
-
----
-
-## 6. 验证
-
-在项目环境中执行（本轮验证环境：Windows 11 x64、Python 3.10.21、PySide6 6.9.2）：
+## 验证与测试
 
 ```powershell
-python scripts\check.py                 # compileall + pytest
-python scripts\smoke_desktop.py         # 真实桌面窗口：桥就绪 + Live2D 加载 + 表情调用 + 零监听端口
+python -m pytest -q                         # 默认运行 tests/agentluochat（离线模拟后端）
+python tools/build_song_pack.py --knowledge-db <knowledge_db.db> \
+    --songs-dir <sing_song/luotianyi> --output resources/song_pack \
+    [--song <目录名> ...] [--max-songs N]
+python -m agentluo_lite --root <临时安装根> --smoke \
+    --smoke-out <报告.json> --smoke-delay 2200   # 真实桌面/Live2D 冒烟截图
 ```
 
-本轮验证结果（2026-12-20，详见 `docs/verification.md`）：
+- `tests/agentluochat/`（27 个测试）覆盖：档案与 DPAPI、六类模型配置/验证/换地址丢密钥、分段交付与实际播放门控、新消息插入、首段前取消合并、图片批处理与失败排除、打字等待、停止/托盘静音、主动发言机会与衰减、长期记忆索引生命周期/损坏/重排变更/删除同步、动态回复/不回应/失败/记忆分离与完整偏好注入、日记阈值/幂等/不可评论/次日补试/第三天不补、点歌缺失包与完整流程、制包工具裁剪校验、v2 归档校验/一次性导入/旧帖新评论、Lite 备份恢复往返与损坏包拒绝，以及 TTS 下载 SSRF 防护/目录 junction 拒绝/日志 traceback 脱敏/备份暂停/伪造 Lite 备份拒绝等安全回归。
+- 真实付费模型、音频输出设备、PyInstaller 构建与跨机恢复未在离线测试中执行；相关状态与实际验证证据见 `docs/agentluochat-lite-implementation-checklist.md` 与 `docs/agentluochat-lite-verification.md`。
 
-- `pytest tests`：**93 passed**
-- `compileall luotianyi scripts`：通过
-- 桌面冒烟：`bridge_ready=true`、`live2d_loaded=true`、`expression_result="ok"`，进程树（`python.exe` + `QtWebEngineProcess.exe`）**无本地监听端口**；真实屏幕截图确认聊天界面与 Live2D 形象正常显示
-- 启动时世界任务真实发起了 VCPedia 请求并完成任务（见证据记录）；其余外部服务（LLM/TTS/Embedding/高德/B站/QQ/实时通话）仅在离线 Mock 契约测试中验证，**尚未用真实密钥/账号验证**（见下）
+## 发布构建（未在本轮执行）
 
-### 未验证 / 已知限制（如实列出）
+本轮环境未安装 PyInstaller，因此未生成可执行发布目录；已提供 `scripts/build_agentluochat_windows.ps1` 与入口脚本 `scripts/launch_agentluochat_lite.py`，发布前需在干净的 Windows 构建机安装依赖后执行 PyInstaller onedir 构建（`resources/` 打包进 `_internal/resources`，冻结运行时由 `_MEIPASS/resources` 回退读取）。
+入口：`agentluo_lite.__main__:main`；只读数据：`resources/`；请勿把 `data/` 打包进分发物。
 
-- **真实外部服务**：LLM、Embedding、OpenAI TTS、GPT-SoVITS 服务、VLM/音频模型、高德、B站、VCPedia、QQ 音乐、Qwen Realtime 均未在真实凭据/账号下做端到端验收。
-- **语音与通话硬件**：麦克风采集与实时全双工在自动化会话中未验证；音频解码/播放仅 `QMediaPlayer` 播放与 PCM 转换有离线测试/探针。
-- **自动学歌重型流程**：仅验证了任务编排与子进程协议（Mock worker），真实 MSST/MSAF/LLM 分段、1.5GB 模型与 QQ 登录未运行。
-- **打包**：`scripts/package.ps1` 未执行（本机未装 PyInstaller）；真实冻结产物未验证。
-- **上游 v2 归档导入**：未实现字段映射兼容（会明确拒绝并提示使用 Lite 导出的 ZIP）。
-- **Live2D 在无 GPU / RDP 环境**：依赖 WebGL；本机真实桌面与默认 GPU 路径验证通过，`--disable-gpu` 不可作为默认（会令 Live2D 失败）。无 GPU 时的静态立绘降级页面尚未实现。
-- **多模态理解提示词**：VLM 请求结构按上游字段实现（`image_url` data URI、`input_audio`），真实供应商兼容性未验证。
-- **VCPedia 解析**：Lite 使用启发式 wikitext 提取（不是上游完整 40KB 解析器），规则覆盖有限；以真实站点结果为准需人工核对。
+## 目录结构（新实现）
 
----
-
-## 7. 许可与致谢
-
-见 `LICENSE`、`LICENSE.upstream`、`NOTICE.md`、`assets/licenses/`。特别提醒：Live2D 模型为「火爆鸡王」发布、非商业用途免费使用；Cubism Core 为 Live2D 专有许可；洛天依 IP 与声库权利不归本项目所有。
-
-感谢上游 [Agent-LuoTianyi](https://github.com/SheepLiu712/Agent-LuoTianyi) 项目及所有贡献者。
-
-- 本项目仓库：<https://github.com/jinyiwei2012/Agent-LuoTianyi-Lite>
-- 上游仓库：<https://github.com/SheepLiu712/Agent-LuoTianyi>（基准 `dev@62009fe`）
+- `src/agentluo_lite/`：核心（`core.py` 装配与命令、`chat.py` 时序协调、`memory.py` 长期回忆、`model_client.py`、`settings.py`、`secrets.py`、`moments.py`、`tasks.py`、`singing.py`、`maintenance.py`、`storage/`）。
+- `src/agentluo_lite/desktop/`：仅此层依赖 Qt（窗口、设置、原生 Live2D、播放器、桥接线程、脱敏日志）。
+- `tools/build_song_pack.py`：离线歌曲包制包工具（构建期解码/裁剪/统一音量/校验；运行时只读产物）。
+- `docs/spec/AgentluoChat-Lite/`：规格原文；`docs/agentluochat-lite-*.md`：计划、验证与提交前检查清单。
+- `AI_DECISIONS.md`：实施中的待定决策记录。

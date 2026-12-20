@@ -1,0 +1,30 @@
+{
+  "pack_version": 1,
+  "knowledge": {
+    "provided": true,
+    "rows": 3414,
+    "count": 3414,
+    "skipped": 0
+  },
+  "excluded_songs": [],
+  "excluded_segments": [
+    {
+      "song": "66CCFF",
+      "segment": "66CCFF#9",
+      "reason": "第 8 行时长非法"
+    }
+  ],
+  "included_songs": 2,
+  "included_segments": 11,
+  "audio_bytes": 41588548,
+  "catalog_schema": "agentluo-song-pack",
+  "checked_segments": 11,
+  "counts": {
+    "songs": 2,
+    "segments": 11,
+    "knowledge": 3414
+  },
+  "ok": true,
+  "built_at": "2026-12-20T12:10:20Z",
+  "elapsed_s": 1.47
+}

@@ -1,0 +1,521 @@
+{
+  "pack_version": 1,
+  "created_at": "2026-12-20T12:10:20Z",
+  "songs": [
+    {
+      "song_id": "s_a5e886ee66",
+      "title": "66CCFF",
+      "aliases": [],
+      "emotion_tags": [
+        "搞怪",
+        "积极"
+      ],
+      "version": "",
+      "segments": [
+        {
+          "segment_id": "seg01",
+          "description": "段落2",
+          "audio_rel_path": "segments/s_a5e886ee66/seg01.wav",
+          "duration_ms": 14670,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 1070,
+              "text": "睁开眼睛"
+            },
+            {
+              "start_ms": 1070,
+              "end_ms": 2530,
+              "text": "好想吃布丁"
+            },
+            {
+              "start_ms": 2530,
+              "end_ms": 6890,
+              "text": "粽子载我飞行"
+            },
+            {
+              "start_ms": 6890,
+              "end_ms": 8650,
+              "text": "从天而降"
+            },
+            {
+              "start_ms": 8650,
+              "end_ms": 10620,
+              "text": "砸中了你"
+            },
+            {
+              "start_ms": 10620,
+              "end_ms": 14670,
+              "text": "我不是故意"
+            }
+          ],
+          "source_start_ms": 31390,
+          "source_end_ms": 46060
+        },
+        {
+          "segment_id": "seg02",
+          "description": "段落3",
+          "audio_rel_path": "segments/s_a5e886ee66/seg02.wav",
+          "duration_ms": 15150,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 1470,
+              "text": "吃货星人"
+            },
+            {
+              "start_ms": 1470,
+              "end_ms": 3610,
+              "text": "降生到这里"
+            },
+            {
+              "start_ms": 3610,
+              "end_ms": 7650,
+              "text": "一身水蓝琉璃"
+            },
+            {
+              "start_ms": 7650,
+              "end_ms": 8820,
+              "text": "嗓音甜蜜"
+            },
+            {
+              "start_ms": 8820,
+              "end_ms": 10700,
+              "text": "让我唱歌曲"
+            },
+            {
+              "start_ms": 10700,
+              "end_ms": 11550,
+              "text": "孩子气"
+            },
+            {
+              "start_ms": 11550,
+              "end_ms": 12330,
+              "text": "呃啊"
+            },
+            {
+              "start_ms": 12330,
+              "end_ms": 15150,
+              "text": "想出专辑"
+            }
+          ],
+          "source_start_ms": 46060,
+          "source_end_ms": 61210
+        },
+        {
+          "segment_id": "seg03",
+          "description": "段落4",
+          "audio_rel_path": "segments/s_a5e886ee66/seg03.wav",
+          "duration_ms": 15660,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 1860,
+              "text": "My Blue"
+            },
+            {
+              "start_ms": 1860,
+              "end_ms": 3870,
+              "text": "My Blue"
+            },
+            {
+              "start_ms": 3870,
+              "end_ms": 8050,
+              "text": "跟着我跳舞"
+            },
+            {
+              "start_ms": 8050,
+              "end_ms": 11490,
+              "text": "Wa ta shi no ao"
+            },
+            {
+              "start_ms": 11490,
+              "end_ms": 12960,
+              "text": "装装酷"
+            },
+            {
+              "start_ms": 12960,
+              "end_ms": 15660,
+              "text": "不许哭"
+            }
+          ],
+          "source_start_ms": 61210,
+          "source_end_ms": 76870
+        },
+        {
+          "segment_id": "seg04",
+          "description": "段落5",
+          "audio_rel_path": "segments/s_a5e886ee66/seg04.wav",
+          "duration_ms": 30710,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 3530,
+              "text": "用最大化的音量"
+            },
+            {
+              "start_ms": 3530,
+              "end_ms": 7420,
+              "text": "唱出我的心跳"
+            },
+            {
+              "start_ms": 7420,
+              "end_ms": 11210,
+              "text": "要让这次元"
+            },
+            {
+              "start_ms": 11210,
+              "end_ms": 15250,
+              "text": "听见我的音色"
+            },
+            {
+              "start_ms": 15250,
+              "end_ms": 18900,
+              "text": "在最大化的窗口"
+            },
+            {
+              "start_ms": 18900,
+              "end_ms": 22790,
+              "text": "跳最爱的动作"
+            },
+            {
+              "start_ms": 22790,
+              "end_ms": 26350,
+              "text": "要让这次元"
+            },
+            {
+              "start_ms": 26350,
+              "end_ms": 30710,
+              "text": "染上我的颜色"
+            }
+          ],
+          "source_start_ms": 76870,
+          "source_end_ms": 107580
+        },
+        {
+          "segment_id": "seg05",
+          "description": "段落7",
+          "audio_rel_path": "segments/s_a5e886ee66/seg05.wav",
+          "duration_ms": 14680,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 1060,
+              "text": "睁开眼睛"
+            },
+            {
+              "start_ms": 1060,
+              "end_ms": 3110,
+              "text": "好想吃布丁"
+            },
+            {
+              "start_ms": 3110,
+              "end_ms": 6960,
+              "text": "粽子载我飞行"
+            },
+            {
+              "start_ms": 6960,
+              "end_ms": 8700,
+              "text": "从天而降"
+            },
+            {
+              "start_ms": 8700,
+              "end_ms": 10750,
+              "text": "砸中了你"
+            },
+            {
+              "start_ms": 10750,
+              "end_ms": 14680,
+              "text": "我不是故意"
+            }
+          ],
+          "source_start_ms": 123500,
+          "source_end_ms": 138180
+        },
+        {
+          "segment_id": "seg06",
+          "description": "段落8",
+          "audio_rel_path": "segments/s_a5e886ee66/seg06.wav",
+          "duration_ms": 15400,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 1740,
+              "text": "吃货星人"
+            },
+            {
+              "start_ms": 1740,
+              "end_ms": 3680,
+              "text": "降生到这里"
+            },
+            {
+              "start_ms": 3680,
+              "end_ms": 7630,
+              "text": "一身水蓝琉璃"
+            },
+            {
+              "start_ms": 7630,
+              "end_ms": 9260,
+              "text": "嗓音甜蜜"
+            },
+            {
+              "start_ms": 9260,
+              "end_ms": 10770,
+              "text": "让我唱歌曲"
+            },
+            {
+              "start_ms": 10770,
+              "end_ms": 11610,
+              "text": "孩子气"
+            },
+            {
+              "start_ms": 11610,
+              "end_ms": 12710,
+              "text": "呃啊"
+            },
+            {
+              "start_ms": 12710,
+              "end_ms": 15400,
+              "text": "想出专辑"
+            }
+          ],
+          "source_start_ms": 138180,
+          "source_end_ms": 153580
+        },
+        {
+          "segment_id": "seg07",
+          "description": "段落9",
+          "audio_rel_path": "segments/s_a5e886ee66/seg07.wav",
+          "duration_ms": 15340,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 1600,
+              "text": "My Blue"
+            },
+            {
+              "start_ms": 1600,
+              "end_ms": 4040,
+              "text": "My Blue"
+            },
+            {
+              "start_ms": 4040,
+              "end_ms": 7640,
+              "text": "跟着我跳舞"
+            },
+            {
+              "start_ms": 7640,
+              "end_ms": 11300,
+              "text": "Wa ta shi no ao"
+            },
+            {
+              "start_ms": 11300,
+              "end_ms": 13230,
+              "text": "装装酷"
+            },
+            {
+              "start_ms": 13230,
+              "end_ms": 15340,
+              "text": "不许哭"
+            }
+          ],
+          "source_start_ms": 153580,
+          "source_end_ms": 168920
+        },
+        {
+          "segment_id": "seg08",
+          "description": "段落10",
+          "audio_rel_path": "segments/s_a5e886ee66/seg08.wav",
+          "duration_ms": 30520,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 3620,
+              "text": "用最大化的音量"
+            },
+            {
+              "start_ms": 3620,
+              "end_ms": 7490,
+              "text": "唱出我的心跳"
+            },
+            {
+              "start_ms": 7490,
+              "end_ms": 11340,
+              "text": "要让这次元"
+            },
+            {
+              "start_ms": 11340,
+              "end_ms": 15220,
+              "text": "听见我的音色"
+            },
+            {
+              "start_ms": 15220,
+              "end_ms": 18990,
+              "text": "在最大化的窗口"
+            },
+            {
+              "start_ms": 18990,
+              "end_ms": 22870,
+              "text": "跳最爱的动作"
+            },
+            {
+              "start_ms": 22870,
+              "end_ms": 26390,
+              "text": "要让这次元"
+            },
+            {
+              "start_ms": 26390,
+              "end_ms": 30520,
+              "text": "染上我的颜色"
+            }
+          ],
+          "source_start_ms": 168920,
+          "source_end_ms": 199440
+        }
+      ]
+    },
+    {
+      "song_id": "s_12a2d11c9a",
+      "title": "纯蓝",
+      "aliases": [],
+      "emotion_tags": [
+        "伤感",
+        "温柔"
+      ],
+      "version": "",
+      "segments": [
+        {
+          "segment_id": "seg01",
+          "description": "主歌",
+          "audio_rel_path": "segments/s_12a2d11c9a/seg01.wav",
+          "duration_ms": 33830,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 4570,
+              "text": "三行印刷体便概括的诞生"
+            },
+            {
+              "start_ms": 4570,
+              "end_ms": 8440,
+              "text": "和普通人也没有什么差别"
+            },
+            {
+              "start_ms": 8440,
+              "end_ms": 12240,
+              "text": "但有趣的事我能说上整晚"
+            },
+            {
+              "start_ms": 12240,
+              "end_ms": 17380,
+              "text": "你却动也不动 卜昼卜夜"
+            },
+            {
+              "start_ms": 17380,
+              "end_ms": 21580,
+              "text": "三千天也没能唱尽的旧作"
+            },
+            {
+              "start_ms": 21580,
+              "end_ms": 25420,
+              "text": "离平凡的我显得那么遥远"
+            },
+            {
+              "start_ms": 25420,
+              "end_ms": 29440,
+              "text": "你空白的世界任人涂抹采撷"
+            },
+            {
+              "start_ms": 29440,
+              "end_ms": 33830,
+              "text": "是一生难抵的乐园"
+            }
+          ],
+          "source_start_ms": 2010,
+          "source_end_ms": 35840
+        },
+        {
+          "segment_id": "seg02",
+          "description": "副歌",
+          "audio_rel_path": "segments/s_12a2d11c9a/seg02.wav",
+          "duration_ms": 42530,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 4330,
+              "text": "从诞生烙上永恒的偏见"
+            },
+            {
+              "start_ms": 4330,
+              "end_ms": 8560,
+              "text": "被凭白污蔑无法张口辩解"
+            },
+            {
+              "start_ms": 8560,
+              "end_ms": 12490,
+              "text": "流不下博得同情的眼泪"
+            },
+            {
+              "start_ms": 12490,
+              "end_ms": 17280,
+              "text": "好在你本就浑然不觉"
+            },
+            {
+              "start_ms": 17280,
+              "end_ms": 21600,
+              "text": "从诞生得到无条件称赞"
+            },
+            {
+              "start_ms": 21600,
+              "end_ms": 25750,
+              "text": "被推到舞台最前风暴扑面"
+            },
+            {
+              "start_ms": 25750,
+              "end_ms": 29740,
+              "text": "因为你是我的慰藉"
+            },
+            {
+              "start_ms": 29740,
+              "end_ms": 34060,
+              "text": "多么沉重的负担"
+            },
+            {
+              "start_ms": 34060,
+              "end_ms": 42530,
+              "text": "好在你始终微笑着 浑然不觉"
+            }
+          ],
+          "source_start_ms": 53020,
+          "source_end_ms": 95550
+        },
+        {
+          "segment_id": "seg03",
+          "description": "结尾",
+          "audio_rel_path": "segments/s_12a2d11c9a/seg03.wav",
+          "duration_ms": 7270,
+          "sample_rate": 44100,
+          "lines": [
+            {
+              "start_ms": 0,
+              "end_ms": 7270,
+              "text": "我怎会不知你挚爱纯蓝"
+            }
+          ],
+          "source_start_ms": 173250,
+          "source_end_ms": 180520
+        }
+      ]
+    }
+  ]
+}

@@ -2,7 +2,9 @@
 
 > 分支：`feat/agentluochat-lite`（从 `dev@886fd3c` 切出，`dev` 保持不变）
 > 依据：`AgentluoChat-Lite.zip` 内的 `CONTEXT.md` / `PRD.md`（v1.1）/ `SPEC.md`（v1.0）/ `迁移清单.md`，已原样复制到 `docs/spec/AgentluoChat-Lite/`
-> 状态：**计划已落盘，尚未开始编码**。本分支的目标是实现这份 spec；它与此前 `dev` 上按旧口径交付的 Lite 是两套不同方案，不直接兼容。
+> 状态：**实现与本地验证已完成，待独立安全检查通过后本地提交**。本分支的目标是实现这份 spec；它与此前 `dev` 上按旧口径交付的 Lite 是两套不同方案，不直接兼容。
+>
+> 后续记录：实际完成内容、文件清单与验证证据以 `docs/agentluochat-lite-implementation-checklist.md` 和 `docs/agentluochat-lite-verification.md` 为准；以下为初始计划原文，未逐项回填复选框。
 
 ## 1. 规格基线核对（先记下的事实）
 

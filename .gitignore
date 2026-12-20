@@ -24,6 +24,8 @@ msst/
 *.mp3
 *.wav
 *.m4a
+# 随包只读资源需要进入版本库（参考音频与预制触摸语音）
+!resources/**/*.wav
 
 # Build outputs
 dist/
@@ -36,4 +38,3 @@ build/
 .vscode/
 .DS_Store
 Thumbs.db
-

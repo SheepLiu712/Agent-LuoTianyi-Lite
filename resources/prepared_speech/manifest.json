@@ -1,0 +1,42 @@
+[
+  {
+    "name": "touch_voice1",
+    "audio_path": "touch_voice1.wav",
+    "expression": "moemoe"
+  },
+  {
+    "name": "touch_voice2",
+    "audio_path": "touch_voice2.wav",
+    "expression": "normal"
+  },
+  {
+    "name": "touch_voice3",
+    "audio_path": "touch_voice3.wav",
+    "expression": "moemoe"
+  },
+  {
+    "name": "touch_voice4",
+    "audio_path": "touch_voice4.wav",
+    "expression": "ease"
+  },
+  {
+    "name": "touch_voice5",
+    "audio_path": "touch_voice5.wav",
+    "expression": "like"
+  },
+  {
+    "name": "touch_voice6",
+    "audio_path": "touch_voice6.wav",
+    "expression": "moemoe"
+  },
+  {
+    "name": "touch_voice7",
+    "audio_path": "touch_voice7.wav",
+    "expression": "ease"
+  },
+  {
+    "name": "touch_voice8",
+    "audio_path": "touch_voice8.wav",
+    "expression": "normal"
+  }
+]

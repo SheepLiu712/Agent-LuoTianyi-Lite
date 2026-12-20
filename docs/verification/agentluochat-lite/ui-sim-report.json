@@ -1,0 +1,46 @@
+{
+  "steps": [
+    {
+      "ok": true,
+      "msg": "ready and live2d"
+    },
+    {
+      "ok": true,
+      "msg": "save_one_key "
+    },
+    {
+      "ok": true,
+      "msg": "save embed "
+    },
+    {
+      "ok": true,
+      "msg": "history widgets 2"
+    },
+    {
+      "ok": true,
+      "msg": "speech bubble text: 「你好呀，我是天依～有什么想聊的吗？」"
+    },
+    {
+      "ok": true,
+      "msg": "settings dialog visible"
+    },
+    {
+      "ok": true,
+      "msg": "moments dialog visible"
+    },
+    {
+      "ok": true,
+      "msg": "moments posts 1"
+    },
+    {
+      "ok": true,
+      "msg": "live2d hit areas: 头,手,身体"
+    }
+  ],
+  "live2d_hits": [
+    "头",
+    "手",
+    "身体"
+  ],
+  "ok": true
+}

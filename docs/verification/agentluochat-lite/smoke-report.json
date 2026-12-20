@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "ready": true,
+  "screenshot": "smoke-main.png",
+  "screenshot_ok": true,
+  "native_live2d": true,
+  "live2d_ready": true,
+  "live2d_error": "",
+  "expression_ids": [
+    "fear",
+    "angry",
+    "moemoe",
+    "dumb",
+    "normal",
+    "like",
+    "ease",
+    "resonate",
+    "sleepy",
+    "sad",
+    "sing",
+    "yanndere"
+  ],
+  "window_size": [
+    1180,
+    760
+  ],
+  "events_seen": 1,
+  "tray_available": true,
+  "models_ready": {
+    "chat": false,
+    "embedding": false,
+    "function": false,
+    "image": false,
+    "rerank": false,
+    "tts": false
+  },
+  "packaged_songs": true,
+  "root": "<临时安装根>",
+  "smoke": true
+}

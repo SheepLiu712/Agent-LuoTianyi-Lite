@@ -1,0 +1,663 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import re
+import threading
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
+
+from .model_client import ModelClient, ModelError, ModelNotReady
+from .paths import ProfilePaths, write_json_atomic
+from .settings import ModelConfigService
+from .storage.chat_db import ChatDB
+from .storage.memory_db import MemoryDB
+from .timeutil import now_iso
+
+log = logging.getLogger(__name__)
+
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+_ALNUM_RE = re.compile(r"[a-z0-9]+")
+CHUNKER_VERSION = "lite-chunker-v1"
+TOKENIZER_VERSION = "cjk-bigram-v1"
+CHUNK_MAX_CHARS = 1600
+CHUNK_OVERLAP = 160
+MAX_ITEMS = 10
+MAX_TOKENS = 6000
+POOL_SIZE = 30
+
+
+def tokenize(text: str) -> list[str]:
+    lowered = (text or "").lower()
+    tokens: list[str] = []
+    for run in _CJK_RE.findall(lowered):
+        tokens.extend(run)
+        tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
+    tokens.extend(_ALNUM_RE.findall(lowered))
+    return tokens
+
+
+def split_content(text: str, *, max_chars: int = CHUNK_MAX_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    content = (text or "").strip()
+    if not content:
+        return []
+    if len(content) <= max_chars:
+        return [content]
+    pieces: list[str] = []
+    start = 0
+    total = len(content)
+    while start < total:
+        end = min(total, start + max_chars)
+        piece = content[start:end].strip()
+        if piece:
+            pieces.append(piece)
+        if end >= total:
+            break
+        start = max(end - overlap, start + 1)
+    return pieces
+
+
+def _loads(raw: str | None, default: Any) -> Any:
+    try:
+        return json.loads(raw) if raw else default
+    except (TypeError, ValueError):
+        return default
+
+
+@dataclass
+class RecallItem:
+    id: str
+    kind: str
+    speaker: str | None
+    title: str | None
+    content: str
+    occurred_at: str
+    score: float = 0.0
+    sources: list[str] = field(default_factory=list)
+    round_id: str | None = None
+
+
+@dataclass
+class RecallResult:
+    items: list[RecallItem] = field(default_factory=list)
+    available: bool = False
+    reason: str = ""
+    truncated: bool = False
+
+    @property
+    def empty(self) -> bool:
+        return not self.items
+
+    def render(self) -> str:
+        if not self.available:
+            return ""
+        if not self.items:
+            return "（长期回忆没有找到与当前话题相关的材料）"
+        payload = {
+            "items": [
+                {
+                    "kind": item.kind,
+                    "speaker": item.speaker,
+                    "title": item.title,
+                    "content": item.content,
+                    "occurred_at": item.occurred_at,
+                }
+                for item in self.items
+            ],
+            "source_truncated": bool(self.truncated),
+        }
+        prefix = "本次长期回忆有截断，仅提供可用片段，不要声称材料完整。" if self.truncated else ""
+        return (prefix + "\n" if prefix else "") + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+class MemoryService:
+    """方案：memory.sqlite 正本 + Chroma 向量 + BM25 + DashScope 重排。"""
+
+    def __init__(
+        self,
+        profile: ProfilePaths,
+        chat_db: ChatDB,
+        memory_db: MemoryDB,
+        config: ModelConfigService,
+        client: ModelClient,
+        index_root: Path,
+    ) -> None:
+        self.profile = profile
+        self.chat_db = chat_db
+        self.db = memory_db
+        self.config = config
+        self.client = client
+        self.index_root = Path(index_root)
+        self.index_root.mkdir(parents=True, exist_ok=True)
+        self._meta_file = self.index_root / "index_meta.json"
+        self._chroma_dir = self.index_root / "chroma"
+        self._build_lock = asyncio.Lock()
+        self._build_progress: dict[str, Any] = {"status": "idle", "processed": 0, "total": 0, "error": ""}
+        self._chroma_client: Any = None
+        self._chroma_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ 配置与索引状态
+    def _embedding_cfg(self) -> dict[str, Any]:
+        cfg = self.config.model_cfg("embedding")
+        return {
+            "base_url": str(cfg.get("base_url") or "").rstrip("/"),
+            "model": str(cfg.get("model") or ""),
+            "dimensions": int(cfg.get("dimensions") or 1024),
+        }
+
+    def _config_hash(self) -> str:
+        cfg = self._embedding_cfg()
+        raw = f"{cfg['base_url']}|{cfg['model']}|{cfg['dimensions']}|{CHUNKER_VERSION}|{TOKENIZER_VERSION}"
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+    def _collection_name(self) -> str:
+        return f"memory_{self._config_hash()}"
+
+    def _read_meta(self) -> dict[str, Any]:
+        if not self._meta_file.is_file():
+            return {}
+        try:
+            data = json.loads(self._meta_file.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _write_meta(self, meta: dict[str, Any]) -> None:
+        write_json_atomic(self._meta_file, meta)
+
+    def _chroma(self) -> Any:
+        if self._chroma_client is None:
+            with self._chroma_lock:
+                if self._chroma_client is None:
+                    import chromadb
+                    from chromadb.config import Settings
+
+                    self._chroma_dir.mkdir(parents=True, exist_ok=True)
+                    self._chroma_client = chromadb.PersistentClient(
+                        path=str(self._chroma_dir),
+                        settings=Settings(anonymized_telemetry=False, allow_reset=False),
+                    )
+        return self._chroma_client
+
+    def _collection(self, name: str, *, create: bool = False) -> Any:
+        client = self._chroma()
+        if create:
+            return client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
+        return client.get_collection(name=name)
+
+    def recall_status(self) -> dict[str, Any]:
+        """长期回忆当前状态：disabled / unconfigured / unbuilt / building / mismatch / corrupt / ready。"""
+        enabled = bool(self.config.settings.get("memory.recall_enabled", False))
+        embedding = self.config.endpoint("embedding")
+        rerank = self.config.endpoint("rerank")
+        meta = self._read_meta()
+        counts = self.db.counts()
+        base = {
+            "enabled": enabled,
+            "embedding_ready": embedding.ready,
+            "rerank_ready": rerank.ready,
+            "embedding_reason": embedding.reason,
+            "rerank_reason": rerank.reason,
+            "index": meta,
+            "counts": counts,
+        }
+        if not enabled:
+            return {**base, "state": "disabled", "reason": "长期回忆未启用"}
+        if not embedding.ready:
+            return {**base, "state": "unconfigured", "reason": f"文本向量化未就绪：{embedding.reason}"}
+        if not rerank.ready:
+            return {**base, "state": "unconfigured", "reason": f"检索重排未就绪：{rerank.reason}"}
+        if not meta:
+            return {**base, "state": "unbuilt", "reason": "尚未建立个人记忆索引，需要确认后建立"}
+        if meta.get("status") == "building":
+            return {**base, "state": "building", "reason": "索引正在建立中（上次未完成），需要重新确认建立"}
+        if meta.get("status") != "ready":
+            return {**base, "state": "error", "reason": f"索引不可用：{meta.get('error') or '上次建立失败'}"}
+        if meta.get("config_hash") != self._config_hash():
+            return {**base, "state": "mismatch", "reason": "向量模型、维度或分片规则已变更，需要重新建立索引"}
+        try:
+            collection = self._collection(str(meta.get("collection") or ""))
+            count = int(collection.count())
+        except Exception:  # noqa: BLE001
+            return {**base, "state": "corrupt", "reason": "本地向量索引缺失或损坏，需要重新建立"}
+        indexed = int(meta.get("total_chunks") or -1)
+        if count != indexed or indexed > counts["chunks"]:
+            return {**base, "state": "corrupt", "reason": "向量索引与记忆正本数量不一致，需要重新建立"}
+        # 索引建立后新增的正本条目尚未向量化：不视为损坏；新条目仍可被关键词检索命中，
+        # 重建索引时会在稳定快照之后自动补齐。
+        pending = counts["chunks"] - indexed
+        return {**base, "state": "ready", "reason": "", "pending_chunks": max(0, pending), "indexed_chunks": indexed}
+
+    # ------------------------------------------------------------------ 写入
+    async def write_item(
+        self,
+        *,
+        kind: str,
+        source_type: str,
+        source_id: str,
+        content: str,
+        speaker: str | None = None,
+        title: str | None = None,
+        occurred_at: str | None = None,
+        history_only: bool = False,
+        read_only: bool = False,
+        meta: dict[str, Any] | None = None,
+    ) -> tuple[str, bool]:
+        text = (content or "").strip()
+        if not text:
+            raise ValueError("记忆内容不能为空")
+        chunks = split_content(text)
+        return await asyncio.to_thread(
+            self.db.write_item,
+            {
+                "kind": kind,
+                "source_type": source_type,
+                "source_id": source_id,
+                "content": text,
+                "speaker": speaker,
+                "title": title,
+                "occurred_at": occurred_at or now_iso(),
+                "history_only": history_only,
+                "read_only": read_only,
+                "meta": meta or {},
+            },
+            chunks,
+            tokenize,
+        )
+
+    async def write_chat_round(self, round_id: str, *, user_rows: Sequence[dict[str, Any]], character_rows: Sequence[dict[str, Any]]) -> dict[str, str]:
+        """轮次结束后写入记忆正本；业务库 memory_state 在正本提交后更新（不等待远端向量）。"""
+        ids: dict[str, str] = {}
+        try:
+            if user_rows:
+                content = "\n".join(str(r.get("model_content") or r.get("content") or "").strip() for r in user_rows if str(r.get("model_content") or r.get("content") or "").strip())
+                if content:
+                    item_id, _ = await self.write_item(
+                        kind="chat",
+                        source_type="chat_round",
+                        source_id=f"{round_id}:user",
+                        content=content,
+                        speaker="user",
+                        occurred_at=str(user_rows[-1].get("created_at") or now_iso()),
+                        meta={"round_id": round_id},
+                    )
+                    ids["user"] = item_id
+            if character_rows:
+                content = "\n".join(str(r.get("content") or "").strip() for r in character_rows if str(r.get("content") or "").strip())
+                if content:
+                    item_id, _ = await self.write_item(
+                        kind="proactive" if not user_rows else "chat",
+                        source_type="chat_round",
+                        source_id=f"{round_id}:{'proactive' if not user_rows else 'character'}",
+                        content=content,
+                        speaker="character",
+                        occurred_at=str(character_rows[-1].get("created_at") or now_iso()),
+                        meta={"round_id": round_id},
+                    )
+                    ids["character"] = item_id
+            self.chat_db.execute(
+                "UPDATE rounds SET memory_state=? WHERE id=?",
+                ("written" if ids else "none", round_id),
+            )
+            return ids
+        except Exception:
+            self.chat_db.execute("UPDATE rounds SET memory_state='failed' WHERE id=?", (round_id,))
+            raise
+
+    async def write_dynamic_post(self, post: dict[str, Any]) -> str | None:
+        if int(post.get("read_only") or 0) or not str(post.get("content") or "").strip():
+            return None
+        source_type = "diary" if post.get("source_type") == "diary" else "dynamic_post"
+        if post.get("author_type") != "user" and source_type != "diary":
+            return None
+        kind = "diary" if source_type == "diary" else "dynamic_post"
+        item_id, _ = await self.write_item(
+            kind=kind,
+            source_type=source_type,
+            source_id=str(post["id"]),
+            content=str(post["content"]),
+            speaker=str(post.get("author_type") or "user"),
+            occurred_at=str(post.get("created_at") or now_iso()),
+            meta={"dynamic_id": post["id"]},
+        )
+        self.chat_db.execute("UPDATE dynamic_posts SET memory_status='written' WHERE id=?", (post["id"],))
+        return item_id
+
+    async def write_dynamic_comment(self, comment: dict[str, Any]) -> str | None:
+        if int(comment.get("read_only") or 0) or comment.get("author_type") != "user" or not str(comment.get("content") or "").strip():
+            return None
+        item_id, _ = await self.write_item(
+            kind="dynamic_comment",
+            source_type="dynamic_comment",
+            source_id=str(comment["id"]),
+            content=str(comment["content"]),
+            speaker=str(comment.get("author_type") or "user"),
+            occurred_at=str(comment.get("created_at") or now_iso()),
+            meta={"dynamic_id": comment["dynamic_id"], "parent_comment_id": comment.get("parent_comment_id")},
+        )
+        self.chat_db.execute("UPDATE dynamic_comments SET memory_status='written' WHERE id=?", (comment["id"],))
+        return item_id
+
+    # ------------------------------------------------------------------ 索引建立
+    async def build_index(
+        self,
+        *,
+        progress: Callable[[dict[str, Any]], Any] | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> dict[str, Any]:
+        """用户确认后建立索引：稳定快照 → 嵌入/写入新集合 → 补齐新增 → 核验 → 切换元数据。"""
+        if not self.config.endpoint("embedding").ready:
+            raise ModelNotReady("文本向量化未就绪，无法建立索引")
+        async with self._build_lock:
+            cfg = self._embedding_cfg()
+            config_hash = self._config_hash()
+            collection_name = self._collection_name()
+            meta = {
+                "status": "building",
+                "config_hash": config_hash,
+                "collection": collection_name,
+                "embedding_provider": cfg["base_url"],
+                "embedding_model": cfg["model"],
+                "dimensions": cfg["dimensions"],
+                "chunker_version": CHUNKER_VERSION,
+                "tokenizer_version": TOKENIZER_VERSION,
+                "started_at": now_iso(),
+                "processed": 0,
+                "total": 0,
+            }
+            self._write_meta(meta)
+            self._build_progress = {"status": "building", "processed": 0, "total": 0, "error": ""}
+
+            def emit(processed: int, total: int, phase: str) -> None:
+                self._build_progress = {"status": "building", "processed": processed, "total": total, "error": "", "phase": phase}
+                if progress is not None:
+                    try:
+                        progress(dict(self._build_progress))
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            try:
+                await asyncio.to_thread(self._reset_collection, collection_name)
+                initial = await asyncio.to_thread(self.db.all_chunks)
+                total = len(initial)
+                emit(0, total, "snapshot")
+                processed_ids: set[str] = set()
+
+                async def embed_batch(batch: list[dict[str, Any]], phase: str) -> None:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise asyncio.CancelledError
+                    texts = [str(c["chunk_text"]) for c in batch]
+                    vectors = await self.client.embed(texts)
+                    if len(vectors) != len(batch):
+                        raise ModelError("embedding 返回数量与待处理分片不一致")
+                    for chunk, vector in zip(batch, vectors):
+                        if len(vector) != cfg["dimensions"]:
+                            raise ModelError("embedding 维度与配置不一致")
+                    await asyncio.to_thread(
+                        self._upsert_chunks,
+                        collection_name,
+                        [str(c["id"]) for c in batch],
+                        vectors,
+                        texts,
+                        [{"memory_id": str(c["memory_id"])} for c in batch],
+                    )
+                    processed_ids.update(str(c["id"]) for c in batch)
+                    emit(len(processed_ids), max(total, len(processed_ids)), phase)
+
+                for start in range(0, len(initial), 16):
+                    await embed_batch(initial[start : start + 16], "snapshot")
+                # 补齐构建期间新增的材料（稳定快照之后写入的）
+                for _round in range(8):
+                    current = await asyncio.to_thread(self.db.all_chunks)
+                    pending = [c for c in current if str(c["id"]) not in processed_ids]
+                    if not pending:
+                        break
+                    emit(len(processed_ids), len(current), "catch_up")
+                    for start in range(0, len(pending), 16):
+                        await embed_batch(pending[start : start + 16], "catch_up")
+                final_chunks = await asyncio.to_thread(self.db.all_chunks)
+                final_ids = {str(c["id"]) for c in final_chunks}
+                if final_ids != processed_ids:
+                    raise ModelError("索引补齐后与记忆正本仍不一致，请重试")
+                count = await asyncio.to_thread(self._collection_count, collection_name)
+                if count != len(final_ids):
+                    raise ModelError("向量索引核验失败：数量与正本不一致")
+                ready_meta = {
+                    **meta,
+                    "status": "ready",
+                    "built_at": now_iso(),
+                    "processed": len(processed_ids),
+                    "total": len(final_ids),
+                    "total_chunks": len(final_ids),
+                    "error": "",
+                }
+                self._write_meta(ready_meta)
+                self._build_progress = {"status": "ready", "processed": len(processed_ids), "total": len(final_ids), "error": ""}
+                if progress is not None:
+                    try:
+                        progress(dict(self._build_progress))
+                    except Exception:  # noqa: BLE001
+                        pass
+                return ready_meta
+            except asyncio.CancelledError:
+                self._write_meta({**meta, "status": "error", "error": "索引建立被中断（退出/取消），需要重新确认建立"})
+                self._build_progress = {"status": "error", "processed": 0, "total": 0, "error": "索引建立被中断"}
+                raise
+            except Exception as exc:  # noqa: BLE001
+                message = str(exc)[:200] if isinstance(exc, ModelError) else f"索引建立失败（{type(exc).__name__}）"
+                log.warning("建立长期回忆索引失败：%s", message)
+                self._write_meta({**meta, "status": "error", "error": message})
+                self._build_progress = {"status": "error", "processed": len(processed_ids), "total": 0, "error": message}
+                if progress is not None:
+                    try:
+                        progress(dict(self._build_progress))
+                    except Exception:  # noqa: BLE001
+                        pass
+                raise ModelError(message) from exc
+
+    def _reset_collection(self, name: str) -> None:
+        client = self._chroma()
+        try:
+            client.delete_collection(name)
+        except Exception:  # noqa: BLE001
+            pass
+        client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
+
+    def _upsert_chunks(self, name: str, ids: list[str], vectors: list[list[float]], texts: list[str], metadatas: list[dict[str, Any]]) -> None:
+        collection = self._collection(name, create=True)
+        collection.upsert(ids=ids, embeddings=vectors, documents=texts, metadatas=metadatas)
+
+    def _collection_count(self, name: str) -> int:
+        return int(self._collection(name).count())
+
+    def build_progress(self) -> dict[str, Any]:
+        return dict(self._build_progress)
+
+    # ------------------------------------------------------------------ 召回
+    def _bm25_rank(self, query: str, *, exclude_rounds: set[str], exclude_texts: set[str], limit: int) -> list[tuple[str, float]]:
+        query_tokens = Counter(tokenize(query))
+        if not query_tokens:
+            return []
+        chunks = self.db.all_chunks()
+        docs: list[tuple[dict[str, Any], Counter[str], int]] = []
+        for chunk in chunks:
+            meta = _loads(chunk.get("meta_json"), {})
+            if str(meta.get("round_id") or "") in exclude_rounds:
+                continue
+            if chunk["chunk_text"] in exclude_texts:
+                continue
+            counts = Counter(tokenize(chunk["chunk_text"]))
+            docs.append((chunk, counts, max(1, int(chunk.get("token_count") or 1))))
+        if not docs:
+            return []
+        total = len(docs)
+        avgdl = sum(dl for _, _, dl in docs) / total
+        df = {token: sum(1 for _, counts, _ in docs if token in counts) for token in query_tokens}
+        best: dict[str, float] = {}
+        for chunk, counts, dl in docs:
+            score = 0.0
+            for token, qtf in query_tokens.items():
+                tf = counts.get(token, 0)
+                if not tf:
+                    continue
+                idf = math.log(1 + (total - df[token] + 0.5) / (df[token] + 0.5))
+                tf_part = tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * dl / avgdl))
+                score += idf * tf_part * (1 + math.log(qtf))
+            if score > 0 and score > best.get(chunk["memory_id"], 0.0):
+                best[chunk["memory_id"]] = score
+        return sorted(best.items(), key=lambda pair: (-pair[1], pair[0]))[:limit]
+
+    async def recall(
+        self,
+        query: str,
+        *,
+        exclude_round_ids: Iterable[str] = (),
+        exclude_texts: Iterable[str] = (),
+        limit: int = POOL_SIZE,
+    ) -> RecallResult:
+        status = self.recall_status()
+        if status["state"] != "ready":
+            return RecallResult(available=False, reason=status["reason"])
+        text = (query or "").strip()
+        if not text:
+            return RecallResult(available=True)
+        exclude_rounds = {str(v) for v in exclude_round_ids if v}
+        exclude_set = {str(v) for v in exclude_texts if v}
+        meta = self._read_meta()
+        try:
+            chunks = await asyncio.to_thread(self.db.all_chunks)
+            allowed_ids = {str(c["id"]) for c in chunks}
+            if not allowed_ids:
+                return RecallResult(available=True)
+            query_vec = (await self.client.embed([text]))[0]
+            collection = self._collection(str(meta["collection"]))
+            n = min(max(limit, 1), len(allowed_ids))
+            result = await asyncio.to_thread(
+                collection.query, query_embeddings=[query_vec], n_results=n, include=["distances"]
+            )
+            vector_ids = [str(i) for i in (result.get("ids") or [[]])[0] if str(i) in allowed_ids]
+            # 过滤被排除的 round/text
+            chunk_by_id = {str(c["id"]): c for c in chunks}
+
+            def allowed(chunk_id: str) -> bool:
+                chunk = chunk_by_id.get(chunk_id)
+                if chunk is None:
+                    return False
+                meta_j = _loads(chunk.get("meta_json"), {})
+                if str(meta_j.get("round_id") or "") in exclude_rounds:
+                    return False
+                if chunk["chunk_text"] in exclude_set:
+                    return False
+                return True
+
+            vector_ids = [i for i in vector_ids if allowed(i)]
+            vector_rank: list[tuple[str, float]] = []
+            seen_mem: set[str] = set()
+            for chunk_id in vector_ids:
+                mem_id = str(chunk_by_id[chunk_id]["memory_id"])
+                if mem_id not in seen_mem:
+                    seen_mem.add(mem_id)
+                    vector_rank.append((mem_id, 1.0))
+                if len(vector_rank) >= limit:
+                    break
+            keyword_rank = await asyncio.to_thread(
+                self._bm25_rank, text, exclude_rounds=exclude_rounds, exclude_texts=exclude_set, limit=limit
+            )
+            k = 60.0
+            fused: dict[str, float] = {}
+            sources: dict[str, list[str]] = {}
+            for source, ranked in (("vector", vector_rank), ("keyword", keyword_rank)):
+                for rank, (mem_id, _score) in enumerate(ranked):
+                    fused[mem_id] = fused.get(mem_id, 0.0) + 1.0 / (k + rank + 1)
+                    sources.setdefault(mem_id, []).append(source)
+            if not fused:
+                return RecallResult(available=True)
+            candidates: list[RecallItem] = []
+            for mem_id, score in sorted(fused.items(), key=lambda pair: (-pair[1], pair[0])):
+                row = self.db.get_item(mem_id)
+                if row is None or row["history_only"]:
+                    continue
+                meta_row = _loads(row.get("meta_json"), {})
+                candidates.append(
+                    RecallItem(
+                        id=row["id"], kind=row["kind"], speaker=row.get("speaker"), title=row.get("title"),
+                        content=row["content"], occurred_at=row["occurred_at"], score=score,
+                        sources=sources.get(mem_id, []), round_id=meta_row.get("round_id"),
+                    )
+                )
+            # 同轮补全另一侧（不挤掉直接命中，仅作上下文补充）
+            expanded = list(candidates)
+            seen_ids = {c.id for c in candidates}
+            for item in list(candidates):
+                if not item.round_id:
+                    continue
+                row = self.db.get_item(item.id)
+                meta_row = _loads(row.get("meta_json") if row else None, {})
+                round_id = meta_row.get("round_id")
+                if not round_id:
+                    continue
+                for other in self.db.query(
+                    "SELECT * FROM memory_items WHERE json_extract(meta_json, '$.round_id')=? AND history_only=0",
+                    (round_id,),
+                ):
+                    if other["id"] not in seen_ids and len(expanded) < limit * 2:
+                        seen_ids.add(other["id"])
+                        expanded.append(
+                            RecallItem(
+                                id=other["id"], kind=other["kind"], speaker=other.get("speaker"), title=other.get("title"),
+                                content=other["content"], occurred_at=other["occurred_at"], score=0.0,
+                                sources=["round_pair"], round_id=round_id,
+                            )
+                        )
+            # 重排（必须使用检索重排模型）
+            documents = [f"{item.speaker or item.kind}：{item.title + '｜' if item.title else ''}{item.content}" for item in expanded]
+            reranked = await self.client.rerank(text, documents, top_n=len(documents))
+            if len(reranked) != len(documents):
+                raise ModelError("重排返回条目不完整")
+            ordered = [expanded[index] for index, _score in reranked]
+            selected: list[RecallItem] = []
+            used = 0
+            truncated = False
+            for item in ordered:
+                cost = len(item.content) + len(item.title or "") + 20
+                if len(selected) >= MAX_ITEMS or (selected and used + cost > MAX_TOKENS):
+                    truncated = True
+                    continue
+                selected.append(item)
+                used += cost
+            return RecallResult(items=selected, available=True, truncated=truncated)
+        except ModelNotReady as exc:
+            return RecallResult(available=False, reason=f"长期回忆未就绪：{exc}")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("长期回忆检索失败：%s", type(exc).__name__)
+            return RecallResult(available=False, reason=f"长期回忆检索失败（{type(exc).__name__}），本轮未使用长期回忆")
+
+    # ------------------------------------------------------------------ 列表/删除
+    def list_items(self, *, limit: int = 200, offset: int = 0) -> list[dict[str, Any]]:
+        return self.db.list_items(limit=limit, offset=offset)
+
+    def delete_item(self, item_id: str) -> bool:
+        chunk_ids = [str(r["id"]) for r in self.db.query("SELECT id FROM memory_chunks WHERE memory_id=?", (item_id,))]
+        if not self.db.delete_item(item_id):
+            return False
+        meta = self._read_meta()
+        if meta.get("status") == "ready" and meta.get("config_hash") == self._config_hash():
+            try:
+                collection = self._collection(str(meta.get("collection") or ""))
+                if chunk_ids:
+                    collection.delete(ids=chunk_ids)
+                remaining = int(collection.count())
+                meta["total_chunks"] = remaining
+                self._write_meta(meta)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("删除记忆时清理向量索引失败：%s", type(exc).__name__)
+                self._write_meta({**meta, "status": "error", "error": "向量索引需要重新建立"})
+        return True
+
+    def stats(self) -> dict[str, Any]:
+        return {**self.db.counts(), "recall": self.recall_status()}

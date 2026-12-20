@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import base64
+import ctypes
+import json
+import os
+import secrets
+from pathlib import Path
+from typing import Any
+
+from .timeutil import now_iso
+
+
+class SecretError(RuntimeError):
+    pass
+
+
+class SecretBindingError(SecretError):
+    """保存的密钥绑定的服务地址与当前地址不一致。"""
+
+
+class SecretDecryptError(SecretError):
+    """密钥无法用当前 Windows 用户解密（换机/换用户）。"""
+
+
+if os.name == "nt":
+    from ctypes import wintypes
+
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DataBlob), wintypes.LPCWSTR, ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DataBlob),
+    ]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DataBlob), ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_DataBlob),
+    ]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    _kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    _kernel32.LocalFree.restype = ctypes.c_void_p
+    _CRYPTPROTECT_UI_FORBIDDEN = 0x1
+
+    def _blob(data: bytes) -> tuple[_DataBlob, Any]:
+        buffer = ctypes.create_string_buffer(data, len(data))
+        return _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char))), buffer
+
+    def dpapi_protect(data: bytes, *, entropy: bytes = b"agentluo-chat-lite") -> bytes:
+        in_blob, _keep = _blob(data)
+        ent_blob, _ent_keep = _blob(entropy)
+        out_blob = _DataBlob()
+        ok = _crypt32.CryptProtectData(
+            ctypes.byref(in_blob), "AgentluoChat-Lite", ctypes.byref(ent_blob), None, None,
+            _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out_blob),
+        )
+        if not ok:
+            raise SecretError(f"DPAPI 加密失败（错误码 {ctypes.get_last_error()}）")
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            _kernel32.LocalFree(out_blob.pbData)
+
+    def dpapi_unprotect(data: bytes, *, entropy: bytes = b"agentluo-chat-lite") -> bytes:
+        in_blob, _keep = _blob(data)
+        ent_blob, _ent_keep = _blob(entropy)
+        out_blob = _DataBlob()
+        ok = _crypt32.CryptUnprotectData(
+            ctypes.byref(in_blob), None, ctypes.byref(ent_blob), None, None,
+            _CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(out_blob),
+        )
+        if not ok:
+            raise SecretDecryptError(f"密钥无法解密（错误码 {ctypes.get_last_error()}），请重新填写")
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            _kernel32.LocalFree(out_blob.pbData)
+
+else:  # 非 Windows 仅用于开发/测试，不是产品目标平台
+    def dpapi_protect(data: bytes, *, entropy: bytes = b"agentluo-chat-lite") -> bytes:
+        raise SecretError("当前平台不支持 Windows DPAPI")
+
+    def dpapi_unprotect(data: bytes, *, entropy: bytes = b"agentluo-chat-lite") -> bytes:
+        raise SecretDecryptError("当前平台不支持 Windows DPAPI")
+
+
+def normalize_url(value: str | None) -> str:
+    return str(value or "").strip().rstrip("/")
+
+
+class SecretStore:
+    """DPAPI 保护的密钥，每条绑定服务地址；单独存放在 data/secrets/，不进入备份。"""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.path = self.directory / "secrets.json"
+        self._data: dict[str, Any] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.path.is_file():
+            self._data = {}
+            return
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            self._data = raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError):
+            self._data = {}
+
+    def _save(self) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp-" + secrets.token_hex(4))
+        try:
+            tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, self.path)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+
+    def save(self, purpose: str, api_key: str, base_url: str) -> None:
+        key = str(api_key or "").strip()
+        url = normalize_url(base_url)
+        if not key:
+            raise SecretError("密钥不能为空")
+        if not url:
+            raise SecretError("保存密钥前必须填写服务地址")
+        blob = dpapi_protect(key.encode("utf-8"))
+        self._data[purpose] = {
+            "blob": base64.b64encode(blob).decode("ascii"),
+            "url": url,
+            "updated_at": now_iso(),
+        }
+        self._save()
+
+    def delete(self, purpose: str) -> None:
+        if purpose in self._data:
+            del self._data[purpose]
+            self._save()
+
+    def clear(self) -> None:
+        self._data = {}
+        self._save()
+
+    def has(self, purpose: str) -> bool:
+        return purpose in self._data
+
+    def bound_url(self, purpose: str) -> str:
+        entry = self._data.get(purpose)
+        return str(entry.get("url") or "") if isinstance(entry, dict) else ""
+
+    def load(self, purpose: str, base_url: str) -> str | None:
+        entry = self._data.get(purpose)
+        if not isinstance(entry, dict):
+            return None
+        url = normalize_url(base_url)
+        if normalize_url(str(entry.get("url") or "")) != url:
+            raise SecretBindingError("服务地址已变更，旧密钥不能用于新地址，请重新填写")
+        try:
+            blob = base64.b64decode(str(entry.get("blob") or ""))
+            return dpapi_unprotect(blob).decode("utf-8")
+        except SecretDecryptError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise SecretDecryptError("密钥无法解密，请重新填写") from exc
+
