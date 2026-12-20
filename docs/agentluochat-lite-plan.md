@@ -8,11 +8,12 @@
 
 - `SPEC.md` 与 `迁移清单.md` 声明上游基线为 `1b7b6bdd`，旧版偏好参考 `0d2c1116`。
 - 本机已核对：
-  - `1b7b6bdd` 在 `SheepLiu712/Agent-LuoTianyi` 的 GitHub API 返回 `No commit found for SHA`（HTTP 422）；GitHub commit 搜索 `repo:SheepLiu712/Agent-LuoTianyi` 命中 0；本机 `C:\Agent-LuoTianyi` 也没有该对象。**需要 spec 作者补充完整 commit 或确认正确基线。**
+  - `1b7b6bdd` 在 `SheepLiu712/Agent-LuoTianyi` 的 GitHub API 返回 `No commit found for SHA`（HTTP 422）；GitHub commit 搜索 `repo:SheepLiu712/Agent-LuoTianyi` 命中 0；本机 `C:\Agent-LuoTianyi` 也没有该对象。
+  - **2026-12-20 用户确认：以 `62009fe3`（`62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d`）为准。** 已核对：该提交存在于 `SheepLiu712/Agent-LuoTianyi`（GitHub API 返回完整 SHA，提交时间 `2026-12-19T16:49:44Z` / 北京时间 2026-12-20 00:49:44，标题「优先遵守当前称呼约定，补充同源错误记忆的纠正验收 (#552)」），本机只读临时克隆也已检出同一提交。
   - `0d2c1116` 存在于 `SheepLiu712/Agent-LuoTianyi`（`0d2c11163ecdb3822c73820f250101b3ba6ba8ef`，2026-12-19）；本机临时浅克隆尚未拉取，实施前 fetch 该完整 SHA。
-  - 当前临时只读克隆停在 `62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d`（2026-12-20），与 spec 声明基线不一致。
-- 资源数量/路径也有差异：spec 写 `server/data/knowledge/knowledge_db.db`（3,526 条）与 `server/data/singing/luotianyi/songs/`（138 目录约 472 MB）；本机旧仓此前实测为 `server/res/knowledge`（约 3,400 文件）与 `server/res/sing_song`（87 个曲目目录、约 575.7 MB）。迁移前需以最终选定的基线重新盘点。
-- 在基线确认前，不把 `1b7b6bdd` 当作可复现的代码基准，也不照抄迁移清单里的文件计数作为进度。
+  - 迁移清单中针对 `1b7b6bdd` 的路径、文件数和模块位置属于旧基线参考，正式移植前需按 `62009fe3` 重新逐项核对（未完成）。
+- 资源数量/路径也有差异：spec 写 `server/data/knowledge/knowledge_db.db`（3,526 条）与 `server/data/singing/luotianyi/songs/`（138 目录约 472 MB）；本机旧仓此前实测为 `server/res/knowledge`（约 3,400 文件）与 `server/res/sing_song`（87 个曲目目录、约 575.7 MB）。迁移前需以 `62009fe3` 重新盘点。
+- 当前锁定基线：`62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d`；不再把缺失的 `1b7b6bdd` 当作代码基准，也不照抄迁移清单里的文件计数作为进度。
 
 ## 2. 规格要点（本分支的验收目标）
 
@@ -40,12 +41,12 @@
 | 导入导出 | 只收上游 v2 `all` 包（仅空档案、一次性）；Lite 整档备份恢复 | 拒绝上游包，仅自有 `agentluo-lite-data` | 移植上游 `_archive/_v2` 读取与离线导入；新增 Lite 整档备份 |
 | 偏好 | 五项直接生效、无审核 | 四项 + 相处约定需模型审核 | 重写偏好读写与提示词 |
 | 主动发言/定时 | 30s/60s/0.5；动态 240s；日记 22:00/50 条/次日补一次 | 60s/600s/0.5 + 随机门；8 类任务仅每日首次启动并发 | 按 spec 的定时与日记状态机重做；移除其余世界任务 |
-| 上游基线 | `1b7b6bdd` | `62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d` | 先向 spec 作者确认基线；在确认前以可用提交为准并记录差异 |
+| 上游基线 | `1b7b6bdd`（公开仓库不可得） | `62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d` | 用户已确认改用 `62009fe3` 为准；迁移清单的路径/文件数按此提交复核 |
 
 ## 4. 实施阶段（建议）
 
 ### P0 基线与项目骨架
-- [ ] 确认上游基线 commit（`1b7b6bdd` 缺失问题）；必要时锁定可用提交并记录。
+- [x] 确认上游基线 commit：`62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d`（用户确认，已核对 GitHub API 与本机只读克隆）。
 - [ ] 新建 `src/agentluo_lite/` 单包结构；`pyproject.toml`、依赖、资源与测试入口。
 - [ ] 把上游需要的 `client/`、`server/src` 模块按迁移清单拉入快照（保留来源与许可）。
 - [ ] 建立测试基线（当前 93 个旧测试属于 `dev` 方案，不作为本分支规格验收）。
@@ -83,9 +84,8 @@
 - 离线：`pytest`（新 `tests/`，覆盖命令/事件、批次与打断、播放终态、档案原子切换、DPAPI 密钥、归档校验、日记状态机、索引生命周期）；模拟时钟与模型/播放替身。
 - 桌面：真实 PySide6 + `live2d_py` 渲染、托盘驻留、无麦克风权限请求、单实例唤起、无本地监听端口；对照 SPEC 验收 01–11。
 - 风险/待确认：
-  1. 上游基线 `1b7b6bdd` 在公开仓库不可得；需 spec 作者提供或确认替代基线。
+  1. spec 声明的 `1b7b6bdd` 在公开仓库不可得，已按用户确认改用 `62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d`；迁移清单中按旧基线写的路径/数量/文件分类尚未按新基线复核。
   2. 「单个操作系统进程」+ `live2d_py` wheel 仅 cp310 win_amd64，而 Python 3.10 已结束维护（spec 自己提示发布前复核）；原生 Live2D 实际渲染在本机此前未验证。
   3. 百炼单密钥覆盖 TTS（`qwen-audio-3.1-tts-next` 逐次参考音频）为 PRD 明示的发布前未验证项；需真实密钥验收时延、音色、连续分句。
   4. 歌曲知识/音频随包分发的版权与完整性、资源路径/数量与 spec 不一致；需先制包核对。
   5. 本分支按 spec 会移除 `dev` 上已有的多项功能，这是预期范围变更，不回改 `dev`。
-
