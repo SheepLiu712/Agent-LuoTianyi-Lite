@@ -176,6 +176,21 @@
           </div>
           <div class="row"><button id="btn-save-tts" class="primary">保存 TTS 设置</button><button id="btn-test-tts" class="ghost">试听</button></div>
         </div>
+        <div class="card">
+          <h3>世界任务与本地资源（高级）</h3>
+          <div class="form-grid">
+            <label>高德 API Key<input id="adv-amap-key" type="password" placeholder="留空保持不变"></label>
+            <label>城市漫步城市<input id="adv-city" placeholder="上海市"></label>
+            <label>城市漫步每日概率（0~1）<input id="adv-prob" type="number" min="0" max="1" step="0.05"></label>
+            <label>B站官号 UID<input id="adv-bili-uid" placeholder="36081646"></label>
+            <label>B站 Cookie 文件路径<input id="adv-bili-cookie" placeholder="例如 C:\secrets\bili_cookie.txt"></label>
+            <label>曲库目录（留空用数据目录默认）<input id="adv-singing-path"></label>
+            <label>学歌资源目录（含 msst 模型）<input id="adv-learner-res"></label>
+            <label>学歌组件目录（含 run_song_workflow.py）<input id="adv-learner-dir"></label>
+            <label>QQ 音乐凭据文件路径<input id="adv-qq-cred"></label>
+          </div>
+          <div class="row" style="margin-top:10px"><button id="btn-save-advanced" class="primary">保存高级设置</button></div>
+        </div>
       </section>
 
       <!-- 数据与关于 -->
@@ -213,4 +228,3 @@
   <script src="app.js"></script>
 </body>
 </html>
-

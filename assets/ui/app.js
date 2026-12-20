@@ -392,7 +392,28 @@ async function loadSettings() {
     $("tts-openai").classList.toggle("hidden", (tts.provider || "openai") !== "openai");
     $("tts-gsv").classList.toggle("hidden", tts.provider !== "gpt_sovits");
     $("tts-line").textContent = "TTS：" + ((c.tts || {}).provider || "none") + (((c._secrets_set || []).length || true) ? "" : "");
+    const wt = ((c.world || {}).tasks || {});
+    const cw = wt.citywalk || {}, bi = wt.bili_dynamic_fetcher || {}, sl = wt.auto_song_learner || {}, qq = wt.qq_music_credential_refresh || {};
+    $("adv-amap-key").value = ""; $("adv-amap-key").placeholder = (c._secrets_set || []).includes("world.tasks.citywalk.amap_key") ? "已设置（留空保持不变）" : "未设置";
+    $("adv-city").value = cw.city || "上海市"; $("adv-prob").value = cw.daily_run_probability == null ? 0.5 : cw.daily_run_probability;
+    $("adv-bili-uid").value = bi.bilibili_uid || "36081646"; $("adv-bili-cookie").value = bi.cookie_file || "";
+    $("adv-singing-path").value = (c.singing || {}).resource_path || "";
+    $("adv-learner-res").value = sl.resource_dir || ""; $("adv-learner-dir").value = sl.song_learner_dir || "";
+    $("adv-qq-cred").value = sl.credential_file || qq.credential_file || "";
   } catch (e) { toast("读取设置失败：" + e.message, "error"); }
+}
+
+async function saveAdvanced() {
+  const patch = {
+    world: { tasks: {
+      citywalk: { amap_key: $("adv-amap-key").value.trim(), city: $("adv-city").value.trim() || "上海市", daily_run_probability: parseFloat($("adv-prob").value || "0.5") },
+      bili_dynamic_fetcher: { bilibili_uid: $("adv-bili-uid").value.trim() || "36081646", cookie_file: $("adv-bili-cookie").value.trim() },
+      auto_song_learner: { resource_dir: $("adv-learner-res").value.trim(), song_learner_dir: $("adv-learner-dir").value.trim(), credential_file: $("adv-qq-cred").value.trim() },
+      qq_music_credential_refresh: { credential_file: $("adv-qq-cred").value.trim() },
+    } },
+    singing: { resource_path: $("adv-singing-path").value.trim() },
+  };
+  try { await call("settings.save", { patch }); toast("高级设置已保存"); await loadSettings(); } catch (e) { toast("保存失败：" + e.message, "error"); }
 }
 
 async function saveModels() {
@@ -499,6 +520,7 @@ function bind() {
   $("cfg-tts-provider").onchange = () => { const v = $("cfg-tts-provider").value; $("tts-openai").classList.toggle("hidden", v !== "openai"); $("tts-gsv").classList.toggle("hidden", v !== "gpt_sovits"); };
   $("btn-save-models").onclick = saveModels;
   $("btn-save-tts").onclick = saveTts;
+  $("btn-save-advanced").onclick = saveAdvanced;
   ["cfg-theme", "cfg-font", "cfg-volume", "cfg-speed", "cfg-live2d", "cfg-autoplay", "cfg-tray"].forEach((id) => $(id).addEventListener("change", saveUi));
   $("btn-test-chat").onclick = async () => { const r = await call("settings.test_model", { purpose: "chat" }); toast((r.ok ? "✓ " : "✗ ") + r.message, r.ok ? "" : "error"); };
   $("btn-test-embedding").onclick = async () => { const r = await call("settings.test_model", { purpose: "embedding" }); toast((r.ok ? "✓ " : "✗ ") + r.message, r.ok ? "" : "error"); };
