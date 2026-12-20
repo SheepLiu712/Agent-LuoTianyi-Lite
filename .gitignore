@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.env
+
+# Local runtime data / secrets / user resources — never commit
+data/
+logs/
+backups/
+config.json
+config.json.bak
+*.local.json
+*.cookie
+*credential*.json
+song_learner/
+msst/
+*.ckpt
+*.pth
+*.mp3
+*.wav
+*.m4a
+
+# Build outputs
+dist/
+build/
+*.spec.bak
+.runtime/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
