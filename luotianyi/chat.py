@@ -41,6 +41,8 @@ class RoundState:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     singing_mode: bool = False
     interrupted: bool = False
+    proactive_topic: str | None = None
+    proactive_kind: str = "idle"
 
 
 class ChatService:
@@ -234,6 +236,65 @@ class ChatService:
         return await self._start_round(
             content=content, model_content=model_content, kind=kind, media_id=media_id, meta=meta
         )
+
+    async def proactive_speak(self, topic: str, kind: str = "idle") -> dict[str, Any] | None:
+        """角色主动发言：无用户消息，产生一轮主动话题（取消进行中的轮次）。"""
+        if self._current is not None and self._current.task and not self._current.task.done():
+            await self._cancel_current_for_new_message()
+        round_id = str(uuid.uuid4())
+        state = RoundState(round_id=round_id, proactive_topic=topic, proactive_kind=kind)
+        self._current = state
+        await self.events.emit("chat.state", state="thinking", round_id=round_id)
+        state.task = asyncio.create_task(self._run_proactive(state), name=f"chat-proactive-{round_id[:8]}")
+        self._round_tasks.add(state.task)
+        state.task.add_done_callback(self._round_tasks.discard)
+        return {"round_id": round_id}
+
+    async def _run_proactive(self, state: RoundState) -> None:
+        round_id = state.round_id
+        delivered = False
+        status = "completed"
+        try:
+            topic = state.proactive_topic or ""
+            recall = await self._recall_memory(topic, round_id)
+            messages = render_reply_messages(
+                self.prompts,
+                profile=str(self.config.get("conversation.reply_profile") or "reply_glm_v471"),
+                user_persona=self.maintenance.profile(),
+                preference_context=self.preferences.context(),
+                extra_knowledge=recall.render() if recall is not None else "",
+                conversation_history=self.maintenance.render_conversation_history(tz_name=self.config.get("world.timezone")),
+                reply_topic=f"【主动发言触发】{topic}",
+                current_time=local_now(self.config.get("world.timezone")).strftime("%Y-%m-%d %H:%M"),
+                address_instruction=self.preferences.address_instruction(),
+                proactive=True,
+            )
+            parser = StreamingReplyParser(self.tone_mapper)
+            async for delta in self.llm.chat_stream(messages, provider="chat"):
+                if state.cancel_event.is_set():
+                    raise asyncio.CancelledError
+                for item in parser.feed(delta):
+                    if isinstance(item, SingingCue):
+                        continue
+                    row = await self._deliver_draft(state, item, None)
+                    delivered = True
+                    self._enqueue_tts(row, item.sound_content)
+            for item in parser.finish():
+                if isinstance(item, SingingCue):
+                    continue
+                row = await self._deliver_draft(state, item, None)
+                delivered = True
+                self._enqueue_tts(row, item.sound_content)
+        except asyncio.CancelledError:
+            status = "interrupted"
+            state.interrupted = True
+        except Exception as exc:  # noqa: BLE001
+            status = "interrupted" if delivered else "failed"
+            log.info("主动发言失败：%s", exc)
+            if not delivered:
+                await self.events.emit("chat.error", round_id=round_id, error=str(exc)[:200], proactive=True)
+        finally:
+            await self._finalize_round(state, status)
 
     async def _start_round(
         self,
@@ -509,11 +570,24 @@ class ChatService:
                 (round_id,),
             )
             try:
-                ids = await self.memory.write_round(
-                    round_id,
-                    user_messages=[{"id": r["id"], "content": r["model_content"] or r["content"]} for r in user_rows],
-                    character_messages=[{"id": r["id"], "content": r["content"]} for r in assistant_rows],
-                )
+                if user_rows:
+                    ids = await self.memory.write_round(
+                        round_id,
+                        user_messages=[{"id": r["id"], "content": r["model_content"] or r["content"]} for r in user_rows],
+                        character_messages=[{"id": r["id"], "content": r["content"]} for r in assistant_rows],
+                    )
+                elif assistant_rows:
+                    content = "\n".join(str(r["content"]).strip() for r in assistant_rows if str(r["content"]).strip())
+                    item_id, _ = await self.memory.write_item(
+                        kind="proactive",
+                        content=content,
+                        speaker="character",
+                        source_key=f"proactive:{round_id}",
+                        round_id=round_id,
+                    )
+                    ids = {"character": item_id}
+                else:
+                    ids = {}
                 memory_state = "pending" if ids else "none"
             except Exception as exc:  # noqa: BLE001
                 log.warning("轮次记忆写入失败 round=%s: %s", round_id, exc)
