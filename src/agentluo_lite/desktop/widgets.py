@@ -104,6 +104,8 @@ class MessageBubble(QWidget):
         self._outer.setContentsMargins(6, 4, 6, 4)
         self._outer.setSpacing(8)
         self._avatar = AvatarBadge("依" if self.role != "user" else "你", background="#f4a6c8" if self.role != "user" else "#8bbfe8")
+        if self.role == "user" and self._user_avatar:
+            self._avatar.set_image(self._user_avatar)
         self._bubble = QFrame()
         self._bubble.setObjectName("bubble")
         self._bubble.setMaximumWidth(600)
@@ -270,51 +272,139 @@ class HistoryList(QScrollArea):
         self.setWidget(self._container)
         self._widgets: dict[str, MessageBubble] = {}
         self._views: dict[str, dict[str, Any]] = {}
+        self._order: list[str] = []
         self._user_avatar = ""
         self._stick_bottom = True
+        self.verticalScrollBar().valueChanged.connect(self._on_scroll_value)
+
+    def _on_scroll_value(self, value: int) -> None:
+        bar = self.verticalScrollBar()
+        self._stick_bottom = value >= int(bar.maximum()) - 2
 
     def set_user_avatar(self, path: str) -> None:
         self._user_avatar = path
         for bubble in self._widgets.values():
             bubble.set_user_avatar(path)
 
+    def views(self) -> list[dict[str, Any]]:
+        """当前界面顺序的历史视图副本（供快照合并计算）。"""
+        return [dict(self._views[mid]) for mid in self._order if mid in self._views]
+
+    def count(self) -> int:
+        return len(self._order)
+
     def _remove_bubble(self, bubble: MessageBubble) -> None:
         self._layout.removeWidget(bubble)
         bubble.setParent(None)
         bubble.deleteLater()
 
-    def reset(self, views: list[dict[str, Any]], *, has_more: bool) -> None:
+    def _clear_all(self) -> None:
         for bubble in list(self._widgets.values()):
             self._remove_bubble(bubble)
         self._widgets.clear()
         self._views.clear()
+        self._order.clear()
+
+    def reset(self, views: list[dict[str, Any]], *, has_more: bool) -> None:
+        self._clear_all()
         self._older_btn.setVisible(bool(has_more))
+        self._stick_bottom = True
         for view in views:
             mid = str(view.get("id") or "")
+            if not mid:
+                continue
             bubble = self._insert(view)
-            if mid:
-                self._widgets[mid] = bubble
-                self._views[mid] = dict(view)
+            self._widgets[mid] = bubble
+            self._views[mid] = dict(view)
+            self._order.append(mid)
         self._scroll_to_bottom()
 
-    def _insert(self, view: dict[str, Any]) -> MessageBubble:
+    def _insert(self, view: dict[str, Any], index: int | None = None) -> MessageBubble:
         bubble = MessageBubble(view, user_avatar=self._user_avatar)
         bubble.image_clicked.connect(self._open_image)
         bubble.voice_play.connect(self.voice_requested)
-        self._layout.insertWidget(self._layout.count() - 1, bubble)
+        target = self._layout.count() - 1 if index is None else max(1, min(index, self._layout.count() - 1))
+        self._layout.insertWidget(target, bubble)
         return bubble
+
+    def _move_bubble(self, bubble: MessageBubble, target_index: int) -> None:
+        current_index = self._layout.indexOf(bubble)
+        target = max(1, min(target_index, self._layout.count() - 1))
+        if current_index == target:
+            return
+        self._layout.removeWidget(bubble)
+        self._layout.insertWidget(target, bubble)
 
     def upsert(self, view: dict[str, Any], *, scroll: bool = True) -> None:
         mid = str(view.get("id") or "")
         if not mid:
             return
         if mid in self._widgets:
-            self._widgets[mid].update_view(view)
+            if self._views.get(mid) != view:
+                self._widgets[mid].update_view(view)
         else:
             self._widgets[mid] = self._insert(view)
+            self._order.append(mid)
         self._views[mid] = dict(view)
         if scroll:
+            self._stick_bottom = True
             self._scroll_to_bottom()
+
+    def apply_snapshot(
+        self,
+        views: list[dict[str, Any]],
+        *,
+        has_more: bool,
+        keep_anchor: bool = False,
+    ) -> None:
+        """以新快照更新历史列表：复用已有气泡，按需更新内容并保持滚动位置。"""
+        bar = self.verticalScrollBar()
+        old_value = int(bar.value())
+        old_max = int(bar.maximum())
+        at_bottom = self._stick_bottom or old_value >= old_max - 2
+        unique: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for view in views:
+            mid = str(view.get("id") or "")
+            if not mid or mid in seen:
+                continue
+            seen.add(mid)
+            unique.append(view)
+        for mid in list(self._order):
+            if mid not in seen:
+                bubble = self._widgets.pop(mid, None)
+                self._views.pop(mid, None)
+                if bubble is not None:
+                    self._remove_bubble(bubble)
+        new_order: list[str] = []
+        for index, view in enumerate(unique):
+            mid = str(view.get("id") or "")
+            bubble = self._widgets.get(mid)
+            if bubble is None:
+                bubble = self._insert(view, index + 1)
+                self._widgets[mid] = bubble
+            else:
+                if self._views.get(mid) != view:
+                    bubble.update_view(view)
+                self._move_bubble(bubble, index + 1)
+            self._views[mid] = dict(view)
+            new_order.append(mid)
+        self._order = new_order
+        self._older_btn.setVisible(bool(has_more))
+        from PySide6.QtCore import QTimer
+
+        def restore(pass_index: int = 0) -> None:
+            maximum = int(bar.maximum())
+            if keep_anchor:
+                bar.setValue(max(0, min(maximum, old_value + (maximum - old_max))))
+            elif at_bottom:
+                bar.setValue(maximum)
+            else:
+                bar.setValue(max(0, min(maximum, old_value)))
+            if pass_index == 0:
+                QTimer.singleShot(0, lambda: restore(1))
+
+        QTimer.singleShot(0, restore)
 
     def view_of(self, message_id: Any) -> dict[str, Any] | None:
         return self._views.get(str(message_id or ""))
@@ -331,7 +421,12 @@ class HistoryList(QScrollArea):
         bar = self.verticalScrollBar()
         from PySide6.QtCore import QTimer
 
-        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+        def stick(pass_index: int = 0) -> None:
+            bar.setValue(bar.maximum())
+            if pass_index == 0:
+                QTimer.singleShot(0, lambda: stick(1))
+
+        QTimer.singleShot(0, stick)
 
 
 class ArchiveChooseDialog(QDialog):
@@ -390,9 +485,27 @@ class ArchiveChooseDialog(QDialog):
 
 
 class MemoryListDialog(QDialog):
-    def __init__(self, parent: QWidget, *, call: Callable[..., None]) -> None:
+    def __init__(
+        self,
+        parent: QWidget,
+        *,
+        call: Callable[..., None],
+        profile_epoch: Callable[[], Any] | None = None,
+        profile_version: Callable[[], Any] | None = None,
+        profile_ready: Callable[[], bool] | None = None,
+        status: Callable[[str], None] | None = None,
+    ) -> None:
         super().__init__(parent)
         self._call = call
+        self._profile_epoch = profile_epoch
+        self._profile_version = profile_version
+        self._profile_ready = profile_ready
+        self._status = status
+        self._creation_epoch = profile_epoch() if profile_epoch is not None else None
+        self._creation_version = str(profile_version() or "") if profile_version is not None else ""
+        self._invalidated = False
+        self._query_seq = 0
+        self._mutation_seq = 0
         self.setWindowTitle("长期记忆列表")
         self.resize(760, 560)
         layout = QVBoxLayout(self)
@@ -416,8 +529,59 @@ class MemoryListDialog(QDialog):
         self._items: list[dict[str, Any]] = []
         self.reload()
 
+    def _ready(self) -> bool:
+        if self._profile_ready is None:
+            return True
+        return bool(self._profile_ready())
+
+    def _lifetime_epoch_ok(self) -> bool:
+        if self._profile_epoch is None:
+            return True
+        return self._profile_epoch() == self._creation_epoch
+
+    def _lifetime_version_ok(self) -> bool:
+        if self._profile_version is None:
+            return True
+        return str(self._profile_version() or "") == self._creation_version
+
+    def is_live(self) -> bool:
+        return (
+            not self._invalidated
+            and self._ready()
+            and self._lifetime_epoch_ok()
+            and self._lifetime_version_ok()
+        )
+
+    def _epoch(self) -> Any:
+        return self._profile_epoch() if self._profile_epoch is not None else None
+
+    def invalidate(self) -> None:
+        self._invalidated = True
+        self._query_seq += 1
+        self._mutation_seq += 1
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self.is_live():
+            self.hide()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self.invalidate()
+        super().hideEvent(event)
+
     def reload(self) -> None:
-        self._call("memory_list", (), {}, self._on_loaded)
+        self._query_seq += 1
+        token = self._query_seq
+        if not self.is_live():
+            self.info.setText("档案已切换，请重新打开记忆列表")
+            return
+
+        def done(payload: dict[str, Any] | None) -> None:
+            if token != self._query_seq or not self.is_live():
+                return
+            self._on_loaded(payload)
+
+        self._call("memory_list", (), {}, done)
 
     def _on_loaded(self, payload: dict[str, Any] | None) -> None:
         if not payload or not payload.get("ok"):
@@ -442,6 +606,12 @@ class MemoryListDialog(QDialog):
         )
 
     def _delete(self) -> None:
+        if not self.is_live():
+            message = "档案已切换，请重新确认"
+            if self._status is not None:
+                self._status(message)
+            self.info.setText(message)
+            return
         current = self.list.currentItem()
         if current is None:
             QMessageBox.information(self, "提示", "请先选中一条记忆。")
@@ -452,7 +622,31 @@ class MemoryListDialog(QDialog):
         answer = QMessageBox.question(self, "删除记忆", "确定删除选中的记忆吗？该操作会从正本和索引中移除。")
         if answer != QMessageBox.StandardButton.Yes:
             return
-        self._call("delete_memory", (mid,), {}, self._on_deleted)
+        if not self.is_live():
+            message = "档案已切换，请重新确认"
+            if self._status is not None:
+                self._status(message)
+            self.info.setText(message)
+            return
+        self._mutation_seq += 1
+        token = self._mutation_seq
+        expected_version = self._creation_version or None
+        if expected_version is None:
+            message = "档案版本未知，请重新打开记忆列表后再删除"
+            if self._status is not None:
+                self._status(message)
+            self.info.setText(message)
+            return
+
+        def done(payload: dict[str, Any] | None) -> None:
+            if token != self._mutation_seq or not self.is_live():
+                return
+            self._on_deleted(payload)
+
+        self._call(
+            "delete_memory", (mid,), {}, done,
+            expected_profile_version=expected_version,
+        )
 
     def _on_deleted(self, payload: dict[str, Any] | None) -> None:
         if payload and payload.get("ok"):

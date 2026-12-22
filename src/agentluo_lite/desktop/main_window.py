@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -15,12 +16,16 @@ from PySide6.QtWidgets import (
 )
 
 from .audio import AudioController
+from .call_records import CallRecordsDialog
 from .engine import EngineThread
 from .live2d import Live2DWidget
 from .settings_dialog import SettingsDialog
+from .view_state import merge_history_snapshot, merge_older_messages, normalize_memory_state
 from .widgets import ArchiveChooseDialog, HistoryList, ImagePreviewDialog
 
 log = logging.getLogger(__name__)
+
+WM_SHOWWINDOW = 0x0018
 
 REPLY_STATUS = {
     "pending": "等待天依回应",
@@ -142,6 +147,11 @@ class MomentsDialog(QDialog):
         self.resize(900, 620)
         self._posts: list[dict[str, Any]] = []
         self._current_post_id: str | None = None
+        self._request_seq = 0
+        self._detail_seq = 0
+        self._invalidated = False
+        self._creation_epoch = host.profile_epoch
+        self._creation_version = str(getattr(host, "applied_profile_version", "") or "")
         root = QVBoxLayout(self)
         top = QHBoxLayout()
         self.new_post = QLineEdit()
@@ -197,16 +207,41 @@ class MomentsDialog(QDialog):
         close.clicked.connect(self.hide)
         root.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
 
+    def _valid(self) -> bool:
+        return (
+            not self._invalidated
+            and bool(self.host.profile_ready)
+            and self.host.profile_epoch == self._creation_epoch
+            and str(getattr(self.host, "applied_profile_version", "") or "") == self._creation_version
+        )
+
+    def invalidate(self) -> None:
+        self._invalidated = True
+        self._request_seq += 1
+        self._detail_seq += 1
+
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
-        if not self.host._ready:
+        if not self.host.ready or not self._valid():
+            if self._invalidated:
+                self.hide()
             return
         # 列表实际可见后更新已读位置
-        self.host.call("mark_read", (), {}, lambda payload: self.host.refresh_moments_badge(payload))
+        self.host.call(
+            "mark_read", (), {},
+            lambda payload: self.host.refresh_moments_badge(payload) if self._valid() else None,
+        )
         self.reload()
 
     def reload(self) -> None:
+        if not self._valid():
+            return
+        self._request_seq += 1
+        token = self._request_seq
+
         def got(payload):
+            if token != self._request_seq or not self._valid():
+                return
             if not payload or not payload.get("ok"):
                 self.host.set_status("读取动态失败：" + str((payload or {}).get("error") or ""))
                 return
@@ -266,11 +301,15 @@ class MomentsDialog(QDialog):
             self._load_detail(self._posts[row].get("id"))
 
     def _load_detail(self, post_id: Any) -> None:
-        if not post_id:
+        if not post_id or not self._valid():
             return
         self._current_post_id = str(post_id)
+        self._detail_seq += 1
+        token = self._detail_seq
 
         def got(payload):
+            if token != self._detail_seq or not self._valid():
+                return
             if not payload or not payload.get("ok"):
                 self.host.set_status("读取动态详情失败：" + str((payload or {}).get("error") or ""))
                 return
@@ -323,7 +362,12 @@ class MomentsDialog(QDialog):
         self.host.call("moment_detail", (self._current_post_id,), {}, got)
 
     def _open_moment_image(self, media_id: str) -> None:
+        if not self._valid():
+            return
+
         def got(payload: dict[str, Any]) -> None:
+            if not self._valid():
+                return
             if payload and payload.get("ok"):
                 record = payload.get("value") or {}
                 if record.get("available") and record.get("path"):
@@ -336,13 +380,20 @@ class MomentsDialog(QDialog):
         self.host.call("media_view", (media_id,), {}, got)
 
     def _publish_post(self) -> None:
-        text = self.new_post.text().strip()
+        if not self._valid():
+            self.host.set_status("档案正在切换或载入失败，请稍后再试")
+            return
+        raw_text = self.new_post.text()
+        text = raw_text.strip()
         if not text:
             return
 
         def done(payload):
+            if not self._valid():
+                return
             if payload and payload.get("ok"):
-                self.new_post.clear()
+                if self.new_post.text() == raw_text:
+                    self.new_post.clear()
                 self.reload()
             else:
                 QMessageBox.warning(self, "发布失败", str((payload or {}).get("error") or ""))
@@ -350,16 +401,23 @@ class MomentsDialog(QDialog):
         self.host.call("publish_post", (text,), {}, done)
 
     def _publish_comment(self) -> None:
+        if not self._valid():
+            self.host.set_status("档案正在切换或载入失败，请稍后再试")
+            return
         if not self._current_post_id:
             return
-        text = self.comment_input.text().strip()
+        raw_text = self.comment_input.text()
+        text = raw_text.strip()
         if not text:
             return
         post_id = self._current_post_id
 
         def done(payload):
+            if not self._valid():
+                return
             if payload and payload.get("ok"):
-                self.comment_input.clear()
+                if self.comment_input.text() == raw_text:
+                    self.comment_input.clear()
                 self.reload()
             else:
                 QMessageBox.warning(self, "评论失败", str((payload or {}).get("error") or ""))
@@ -422,6 +480,7 @@ class MainWindow(QMainWindow):
         self.memory_state: dict[str, Any] = {}
         self.settings_dialog: SettingsDialog | None = None
         self.moments_dialog: MomentsDialog | None = None
+        self.call_records_dialog: CallRecordsDialog | None = None
         self._callbacks: dict[str, Callable[[dict[str, Any]], None]] = {}
         self._op_seq = 0
         self._quitting = False
@@ -429,7 +488,22 @@ class MainWindow(QMainWindow):
         self._first_run_shown = False
         self._ready = False
         self._pending_after_ready: list[Callable[[], None]] = []
-        self._history_limit = 60
+        self._profile_epoch = 0
+        self._reload_seq = 0
+        self._profile_reloading = False
+        self._profile_ready = False
+        self._boot_profile_version = ""
+        self._tray_intent = False
+        self._core_foreground = False
+        self._moments_badge_seq = 0
+        self._native_restore_active = False
+        self._history_request_seq = 0
+        self._history_touch_seq = 0
+        self._history_touched: dict[str, int] = {}
+        self._memory_request_seq = 0
+        self._memory_state_version = 0
+        self._memory_authoritative_version = 0
+        self._memory_progress_closed = True
         self.current_play_event: dict[str, Any] | None = None
         self._lyric_text = ""
         self._tray_hint_shown = bool(self.ui_state.value("tray_hint_shown", False, type=bool))
@@ -512,11 +586,15 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-size: 16px; font-weight: 600; color: #8b4f72;")
         header.addWidget(title)
         header.addStretch(1)
+        self.calls_btn = QPushButton("通话记录")
+        self.calls_btn.setToolTip("查看导入的旧通话记录（只读；不拨号、不录音、不调用模型）")
+        self.calls_btn.clicked.connect(self.open_call_records)
         self.moments_btn = QPushButton("动态")
         self.moments_btn.setToolTip("动态与私密日记（未读时有提示）")
         self.moments_btn.clicked.connect(self.open_moments)
         self.settings_btn = QPushButton("设置")
         self.settings_btn.clicked.connect(self.open_settings)
+        header.addWidget(self.calls_btn)
         header.addWidget(self.moments_btn)
         header.addWidget(self.settings_btn)
         right_layout.addLayout(header)
@@ -587,13 +665,38 @@ class MainWindow(QMainWindow):
         self.engine.result.connect(self._on_result)
         self.engine.finished.connect(self._on_engine_finished)
 
-    def call(self, method: str, args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None, callback: Callable[[dict[str, Any]], None] | None = None) -> str:
+    def call(
+        self,
+        method: str,
+        args: tuple[Any, ...] = (),
+        kwargs: dict[str, Any] | None = None,
+        callback: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        expected_profile_version: str | None = None,
+    ) -> str:
+        if self._quitting:
+            return ""
+        if not self._profile_ready and method not in {"bootstrap", "set_window_state"}:
+            return ""
         self._op_seq += 1
         op_id = f"ui-{self._op_seq}"
+        if method == "start_build_index":
+            self.mark_memory_build_pending()
         if callback is not None:
             self._callbacks[op_id] = callback
-        self.engine.invoke(op_id, method, args, kwargs or {})
+        invoke_expected = expected_profile_version
+        if invoke_expected is None and method not in {"bootstrap", "set_window_state"}:
+            invoke_expected = self._boot_profile_version or None
+        if invoke_expected is not None:
+            self.engine.invoke(op_id, method, args, kwargs or {}, expected_profile_version=invoke_expected)
+        else:
+            self.engine.invoke(op_id, method, args, kwargs or {})
         return op_id
+
+    def reload_profile(self) -> None:
+        if self._quitting:
+            return
+        self._reload_all()
 
     def _on_result(self, payload: dict[str, Any]) -> None:
         op_id = str(payload.get("id") or "")
@@ -614,6 +717,8 @@ class MainWindow(QMainWindow):
         self.status_label.setText(clean)
 
     def _on_ready(self, boot: dict[str, Any]) -> None:
+        if self._quitting:
+            return
         self._ready = True
         self._apply_boot(boot)
         for action in self._pending_after_ready:
@@ -626,6 +731,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(300, self._maybe_first_run)
 
     def _on_failed(self, message: str) -> None:
+        if self._quitting:
+            return
         self.set_status("启动失败：" + message)
         QMessageBox.critical(self, "启动失败", f"本地服务启动失败，请检查安装目录是否完整或不可写。\n\n{message}")
 
@@ -634,7 +741,64 @@ class MainWindow(QMainWindow):
             QApplication.instance().quit()
 
     # ================================================================== 启动数据应用
+    @property
+    def ready(self) -> bool:
+        return self._ready
+
+    @property
+    def profile_epoch(self) -> int:
+        return self._profile_epoch
+
+    @property
+    def profile_ready(self) -> bool:
+        return self._profile_ready
+
+    @property
+    def applied_profile_version(self) -> str:
+        return self._boot_profile_version
+
+    def _invalidate_profile_dialogs(self) -> None:
+        if self.settings_dialog is not None:
+            self.settings_dialog.invalidate_callbacks()
+        if self.call_records_dialog is not None:
+            self.call_records_dialog.invalidate()
+            self.call_records_dialog.hide()
+        if self.moments_dialog is not None:
+            moments = self.moments_dialog
+            self.moments_dialog = None
+            moments.invalidate()
+            moments.hide()
+
+    def _fence_profile_requests(self) -> None:
+        """档案切换/重载开始时立即作废所有跨档案界面回调。"""
+        self._profile_epoch += 1
+        self._profile_ready = False
+        self._core_foreground = False
+        self._history_request_seq += 1
+        self._moments_badge_seq += 1
+        self._memory_request_seq += 1
+        self._memory_state_version += 1
+        self._memory_authoritative_version += 1
+        self._memory_progress_closed = True
+        self._invalidate_profile_dialogs()
+        self._update_input_availability()
+        if self._tray_intent and not self._quitting:
+            self.call("set_window_state", ("tray",), {}, lambda payload: None)
+
     def _apply_boot(self, boot: dict[str, Any]) -> None:
+        was_reloading = self._profile_reloading
+        self._profile_epoch += 1
+        self._profile_ready = True
+        self._boot_profile_version = str(
+            (boot.get("profile") or {}).get("version") or boot.get("profile_version") or ""
+        )
+        self._history_request_seq += 1
+        self._moments_badge_seq += 1
+        self._memory_request_seq += 1
+        self._memory_state_version += 1
+        self._memory_authoritative_version += 1
+        self._memory_progress_closed = False
+        self._invalidate_profile_dialogs()
         self.boot = boot
         self.models = boot.get("models") or {}
         self.avatar = boot.get("avatar") or {}
@@ -642,7 +806,8 @@ class MainWindow(QMainWindow):
         avatar_path = str(self.avatar.get("path") or "") if self.avatar.get("configured") else ""
         history = boot.get("history") or {}
         views = list(history.get("messages") or [])
-        self._history_limit = max(60, len(views))
+        self._history_touch_seq = 0
+        self._history_touched.clear()
         self.history.set_user_avatar(avatar_path)
         self.history.reset(views, has_more=bool(history.get("has_more")))
         self.current_play_event = None
@@ -655,6 +820,13 @@ class MainWindow(QMainWindow):
         profile = boot.get("profile") or {}
         self.setWindowTitle(f"洛天依 · AgentluoChat Lite — 档案 {profile.get('version', '')}")
         self.set_status("就绪。档案与聊天记录均保存在本机；按 Enter 发送消息。")
+        if self._tray_intent:
+            self._core_foreground = False
+            if not was_reloading and not self._quitting:
+                self.call("set_window_state", ("tray",), {}, lambda payload: None)
+        else:
+            self._core_foreground = True
+        self._profile_reloading = False
         self.refresh_memory()
         if self.settings_dialog is not None:
             self.settings_dialog.refresh_from_host()
@@ -663,21 +835,43 @@ class MainWindow(QMainWindow):
         self._update_input_availability()
 
     def _reload_all(self) -> None:
+        self._reload_seq += 1
+        reload_seq = self._reload_seq
+        self._profile_reloading = True
+        self._fence_profile_requests()
         self.set_status("正在切换档案并重新载入…")
-        self.call("bootstrap", (), {}, self._on_reloaded)
 
-    def _on_reloaded(self, payload: dict[str, Any]) -> None:
+        def done(payload: dict[str, Any]) -> None:
+            self._on_reloaded(payload, reload_seq)
+
+        self.call("bootstrap", (), {}, done)
+
+    def _on_reloaded(self, payload: dict[str, Any], reload_seq: int | None = None) -> None:
+        if self._quitting or (reload_seq is not None and reload_seq != self._reload_seq):
+            return
         if not payload or not payload.get("ok"):
-            self.set_status("重新载入档案失败：" + str((payload or {}).get("error") or ""))
+            self._profile_reloading = False
+            self._profile_ready = False
+            self._invalidate_profile_dialogs()
+            self._update_input_availability()
+            self.set_status("重新载入档案失败，可在设置中点击“重试载入档案”：" + str((payload or {}).get("error") or ""))
             return
         self._apply_boot(payload.get("value") or {})
 
     def _update_input_availability(self) -> None:
-        chat_ready = bool(((self.models.get("purposes") or {}).get("chat") or {}).get("ready"))
+        chat_ready = self._profile_ready and bool(
+            ((self.models.get("purposes") or {}).get("chat") or {}).get("ready")
+        )
         self.send_btn.setEnabled(chat_ready)
         self.input.setEnabled(chat_ready)
-        if not chat_ready:
-            self.input.setPlaceholderText("聊天模型尚未就绪，请先在设置中配置并验证（可查阅历史）")
+        self.image_btn.setEnabled(self._profile_ready)
+        self.stop_btn.setEnabled(self._profile_ready)
+        self.calls_btn.setEnabled(self._profile_ready)
+        self.moments_btn.setEnabled(self._profile_ready)
+        if not self._profile_ready:
+            self.input.setPlaceholderText("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
+        elif not chat_ready:
+            self.input.setPlaceholderText("聊天模型尚未就绪，请先在设置中配置（可查阅历史；验证需主动确认）")
         else:
             self.input.setPlaceholderText("说点什么吧…（Enter 发送，Shift+Enter 换行）")
 
@@ -703,8 +897,12 @@ class MainWindow(QMainWindow):
 
     # ================================================================== 事件处理
     def _on_event(self, event: dict[str, Any]) -> None:
-        self.events_count += 1
+        if self._quitting:
+            return
         etype = str(event.get("type") or "")
+        if not self._profile_ready and etype != "profile.changed":
+            return
+        self.events_count += 1
         try:
             handler = getattr(self, f"_ev_{etype.replace('.', '_')}", None)
             if callable(handler):
@@ -717,19 +915,34 @@ class MainWindow(QMainWindow):
     def _ev_default(self, event: dict[str, Any]) -> None:
         return None
 
+    def _touch_history_message(self, message: dict[str, Any]) -> None:
+        mid = str(message.get("id") or "")
+        if mid:
+            self._history_touch_seq += 1
+            self._history_touched[mid] = self._history_touch_seq
+
     def _ev_message_accepted(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready:
+            return
         message = event.get("message")
         if isinstance(message, dict):
+            self._touch_history_message(message)
             self.history.upsert(message, scroll=True)
 
     def _ev_message_updated(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready:
+            return
         message = event.get("message")
         if isinstance(message, dict):
+            self._touch_history_message(message)
             self.history.upsert(message, scroll=False)
 
     def _ev_present_segment(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready:
+            return
         message = event.get("message")
         if isinstance(message, dict):
+            self._touch_history_message(message)
             self.history.upsert(message, scroll=True)
             self.stage.show_speech(str(message.get("content") or ""))
             self._speech_timer.start(12000)
@@ -738,6 +951,8 @@ class MainWindow(QMainWindow):
         self.stage.live.set_expression(expression_id)
 
     def _ev_chat_state(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready:
+            return
         state = str(event.get("state") or "")
         if state == "thinking":
             self.stage.set_thinking(True)
@@ -745,9 +960,13 @@ class MainWindow(QMainWindow):
             self.stage.set_thinking(False)
 
     def _ev_avatar_expression(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready:
+            return
         self.stage.live.set_expression(str(event.get("expression_id") or event.get("expression") or "微笑脸"))
 
     def _ev_play(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready or self._tray_intent:
+            return
         self.current_play_event = dict(event)
         kind = str(event.get("kind") or "say")
         expression = str(event.get("expression") or "")
@@ -762,6 +981,8 @@ class MainWindow(QMainWindow):
         self.audio.play_event(event)
 
     def _ev_play_stop(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready:
+            return
         self.audio.stop(str(event.get("play_id") or ""))
         self.stage.show_lyric(None)
         self.stage.live.set_mouth(0.0)
@@ -793,7 +1014,7 @@ class MainWindow(QMainWindow):
         self.models = event.get("models") or {}
         self._update_input_availability()
         if self.settings_dialog is not None:
-            self.settings_dialog._refresh_models()
+            self.settings_dialog.refresh_models()
 
     def _ev_model_verification(self, event: dict[str, Any]) -> None:
         mark = "通过" if event.get("ok") else "未通过"
@@ -804,7 +1025,7 @@ class MainWindow(QMainWindow):
         path = str(self.avatar.get("path") or "") if self.avatar.get("configured") else ""
         self.history.set_user_avatar(path)
         if self.settings_dialog is not None:
-            self.settings_dialog._refresh_avatar()
+            self.settings_dialog.refresh_avatar()
 
     def _ev_moments_updated(self, event: dict[str, Any]) -> None:
         self.refresh_moments_badge()
@@ -829,31 +1050,91 @@ class MainWindow(QMainWindow):
     def _ev_cache_cleared(self, event: dict[str, Any]) -> None:
         self.set_status("朗读缓存已清理。")
         if self.settings_dialog is not None:
-            self.settings_dialog._refresh_cache()
+            self.settings_dialog.refresh_cache()
 
     def _ev_memory_unavailable(self, event: dict[str, Any]) -> None:
         self.set_status("长期回忆本轮不可用：" + str(event.get("reason") or ""))
 
+    def _apply_memory_authoritative(self, state: Any) -> None:
+        normalized = normalize_memory_state(state)
+        state_version = str(normalized.get("profile_version") or "")
+        if state_version and self._boot_profile_version and state_version != self._boot_profile_version:
+            return
+        self.memory_state = normalized
+        self._memory_state_version += 1
+        self._memory_authoritative_version += 1
+        self._memory_request_seq += 1
+        self._memory_progress_closed = not bool(normalized.get("build_active"))
+        if self.settings_dialog is not None:
+            self.settings_dialog.refresh_memory_status()
+
+    def apply_memory_snapshot(self, state: Any) -> None:
+        """供设置页动作回调提交权威记忆状态。"""
+        if self._quitting or not self._profile_ready:
+            return
+        self._apply_memory_authoritative(state)
+
+    def mark_memory_build_pending(self) -> None:
+        """用户明确点击建立索引后，允许后续进度事件临时显示为活动任务。"""
+        if self._quitting or not self._profile_ready:
+            return
+        self._memory_progress_closed = False
+        self._memory_request_seq += 1
+
     def _ev_memory_index_progress(self, event: dict[str, Any]) -> None:
-        if not self.memory_state:
-            self.memory_state = {"state": "building"}
-        self.memory_state["progress"] = {
-            "status": event.get("status", "building"), "processed": event.get("processed", 0),
-            "total": event.get("total", 0), "phase": event.get("phase", ""), "error": event.get("error", ""),
+        if self._quitting or not self._profile_ready or self._profile_reloading:
+            return
+        status = str(event.get("status") or "building")
+        if status != "building":
+            return
+        event_version = str(event.get("profile_version") or "")
+        if event_version and self._boot_profile_version and event_version != self._boot_profile_version:
+            return
+        if self._memory_progress_closed:
+            if self.memory_state.get("build_active") is False:
+                return
+            if str(self.memory_state.get("state") or "") != "building" and not self.memory_state.get("build_active"):
+                return
+        progress: dict[str, Any] = {
+            "status": "building",
+            "processed": event.get("processed", 0),
+            "total": event.get("total", 0),
+            "phase": event.get("phase", ""),
+            "error": event.get("error", ""),
         }
+        if event_version:
+            progress["profile_version"] = event_version
+        state = dict(self.memory_state or {})
+        state["state"] = "building"
+        state["build_active"] = True
+        state["progress"] = progress
+        if event_version:
+            state["profile_version"] = event_version
+        self.memory_state = state
+        self._memory_state_version += 1
         if self.settings_dialog is not None:
             self.settings_dialog.update_memory_ui()
 
     def _ev_memory_index_updated(self, event: dict[str, Any]) -> None:
+        if self._quitting or not self._profile_ready or self._profile_reloading:
+            return
         state = {k: v for k, v in event.items() if k not in {"type", "at"}}
-        self.memory_state = state
-        if self.settings_dialog is not None:
-            self.settings_dialog.refresh_memory_status()
-        self.refresh_memory(quiet=True)
+        self._apply_memory_authoritative(state)
 
     def _ev_memory_index_error(self, event: dict[str, Any]) -> None:
-        self.set_status("建立索引失败：" + str(event.get("error") or ""))
-        self.refresh_memory()
+        if self._quitting or not self._profile_ready or self._profile_reloading:
+            return
+        error = str(event.get("error") or "")
+        self.set_status("建立索引失败：" + error)
+        if "state" in event:
+            state = {k: v for k, v in event.items() if k not in {"type", "at", "error"}}
+        else:
+            state = dict(self.memory_state or {})
+            state.update({"state": "error", "build_active": False, "reason": error or state.get("reason") or "索引建立失败"})
+            progress = dict(state.get("progress") or {}) if isinstance(state.get("progress"), dict) else {}
+            progress.update({"status": "error", "error": error or progress.get("error") or "索引建立失败"})
+            state["progress"] = progress
+        self._apply_memory_authoritative(state)
 
     def _ev_dynamics_checked(self, event: dict[str, Any]) -> None:
         if event.get("replied") or event.get("failed"):
@@ -861,6 +1142,8 @@ class MainWindow(QMainWindow):
 
     # ================================================================== 音频/口型/歌词
     def _on_audio_finished(self, play_id: str, status: str) -> None:
+        if self._quitting:
+            return
         current = self.current_play_event
         if current is not None and current.get("play_id") == play_id:
             if str(current.get("kind")) == "sing":
@@ -870,6 +1153,8 @@ class MainWindow(QMainWindow):
             self.call("playback_ended", (play_id, status), {}, lambda payload: None)
 
     def _on_audio_progress(self, play_id: str, position_ms: int, duration_ms: int) -> None:
+        if self._quitting:
+            return
         current = self.current_play_event
         if current is None or current.get("play_id") != play_id or str(current.get("kind")) != "sing":
             return
@@ -923,11 +1208,14 @@ class MainWindow(QMainWindow):
 
     # ================================================================== 聊天输入
     def _on_typing(self) -> None:
-        if self._ready and not self._quitting:
+        if self._ready and self._profile_ready and not self._quitting:
             self.call("input_state", ("typing",), {}, lambda _p: None)
 
     def send_text(self) -> None:
         if self._quitting:
+            return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
             return
         text = self.input.toPlainText().strip()
         if not text:
@@ -948,6 +1236,9 @@ class MainWindow(QMainWindow):
     def choose_image(self) -> None:
         if self._quitting:
             return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
+            return
         if not bool(((self.models.get("purposes") or {}).get("image") or {}).get("ready")):
             QMessageBox.information(self, "图片理解未就绪", "请先在设置中配置图片理解模型。未配置时可以继续查看旧图，但不能发送新图片。")
             return
@@ -964,31 +1255,102 @@ class MainWindow(QMainWindow):
         self.call("send_image", (path,), {}, done)
 
     def stop_playback(self) -> None:
+        if not self._profile_ready:
+            return
         self.call("stop_playback", (), {}, lambda payload: None)
         self.audio.stop()
         self.stage.show_lyric(None)
 
     def load_older(self) -> None:
-        self._history_limit = min(1000, self._history_limit + 100)
+        if self._quitting:
+            return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请稍后再试")
+            return
+        current = self.history.views()
+        if not current:
+            return
+        oldest_seq = current[0].get("seq")
+        if oldest_seq is None:
+            return
+        self._history_request_seq += 1
+        token = self._history_request_seq
+        epoch = self._profile_epoch
+        self.set_status("正在加载更早的本地历史…")
 
         def done(payload: dict[str, Any]) -> None:
+            if self._quitting or epoch != self._profile_epoch or token != self._history_request_seq:
+                return
             if not payload or not payload.get("ok"):
                 self.set_status("加载历史失败：" + str((payload or {}).get("error") or ""))
                 return
             value = payload.get("value") or {}
-            views = list(value.get("messages") or [])
-            self.history.reset(views, has_more=bool(value.get("has_more")))
+            older = list(value.get("messages") or [])
+            merged = merge_older_messages(self.history.views(), older)
+            self.history.apply_snapshot(merged, has_more=bool(value.get("has_more")), keep_anchor=True)
+            self.set_status(f"已加载更早的本地历史（当前 {len(merged)} 条）。")
 
-        self.call("history_page", (None, self._history_limit), {}, done)
+        self.call("history_page", (int(oldest_seq), 60), {}, done)
+
+    def refresh_local_history(self) -> None:
+        """设置页“刷新本地历史”：只重新读取本机历史，不触发 bootstrap、播放或草稿变化。"""
+        if self._quitting:
+            return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请稍后再试")
+            return
+        self._history_request_seq += 1
+        token = self._history_request_seq
+        epoch = self._profile_epoch
+        start_touch = self._history_touch_seq
+        limit = max(60, min(200, self.history.count()))
+        self.set_status("正在从本机重新读取历史…（不调用模型，不影响当前播放与输入草稿）")
+
+        def done(payload: dict[str, Any]) -> None:
+            if self._quitting or epoch != self._profile_epoch or token != self._history_request_seq:
+                return
+            if not payload or not payload.get("ok"):
+                self.set_status("刷新历史失败：" + str((payload or {}).get("error") or ""))
+                return
+            value = payload.get("value") or {}
+            snapshot = list(value.get("messages") or [])
+            merged = merge_history_snapshot(
+                self.history.views(), snapshot, touched=self._history_touched, start_token=start_touch
+            )
+            self.history.apply_snapshot(merged, has_more=bool(value.get("has_more")))
+            self.set_status(f"已从本机刷新历史记录（{len(merged)} 条）；当前播放与输入草稿未受影响。")
+
+        self.call("history_page", (None, limit), {}, done)
 
     # ================================================================== 动态 / 设置
+    def open_call_records(self) -> None:
+        if self._quitting:
+            return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请稍后再试")
+            return
+        if self.call_records_dialog is None:
+            self.call_records_dialog = CallRecordsDialog(self, self)
+        self.call_records_dialog.show()
+        self.call_records_dialog.raise_()
+        self.call_records_dialog.activateWindow()
+
     def refresh_moments_badge(self, payload: dict[str, Any] | None = None) -> None:
         if payload and payload.get("ok"):
             unread = int(((payload.get("value") or {}).get("unread") or 0))
             self._set_unread(unread)
             return
+        if self._quitting or not self._profile_ready:
+            return
+        self._moments_badge_seq += 1
+        token = self._moments_badge_seq
+        epoch = self._profile_epoch
 
         def got(result: dict[str, Any]) -> None:
+            if self._quitting or not self._profile_ready:
+                return
+            if token != self._moments_badge_seq or epoch != self._profile_epoch:
+                return
             if result and result.get("ok"):
                 self._set_unread(int(((result.get("value") or {}).get("unread") or 0)))
 
@@ -1003,6 +1365,11 @@ class MainWindow(QMainWindow):
             self.moments_btn.setStyleSheet("")
 
     def open_moments(self) -> None:
+        if self._quitting:
+            return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请稍后再试")
+            return
         if self.moments_dialog is None:
             self.moments_dialog = MomentsDialog(self)
         self.moments_dialog.show()
@@ -1019,11 +1386,20 @@ class MainWindow(QMainWindow):
         self.refresh_memory()
 
     def refresh_memory(self, *, quiet: bool = False) -> None:
+        if self._quitting or not self._profile_ready:
+            return
+        self._memory_request_seq += 1
+        token = self._memory_request_seq
+        epoch = self._profile_epoch
+        auth_version = self._memory_authoritative_version
+
         def got(payload: dict[str, Any]) -> None:
+            if self._quitting or epoch != self._profile_epoch or token != self._memory_request_seq:
+                return
             if payload and payload.get("ok"):
-                self.memory_state = payload.get("value") or {}
-                if self.settings_dialog is not None:
-                    self.settings_dialog.refresh_memory_status()
+                if self._memory_authoritative_version != auth_version:
+                    return
+                self._apply_memory_authoritative(payload.get("value") or {})
             elif not quiet:
                 self.set_status("读取长期回忆状态失败")
 
@@ -1081,6 +1457,9 @@ class MainWindow(QMainWindow):
     def import_upstream_flow(self) -> None:
         if self._quitting or not self._ready:
             return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
+            return
         if not bool((self.boot.get("profile") or {}).get("import_available")):
             QMessageBox.information(self, "入口已关闭", "当前档案已有个人交互，或已经导入/恢复过档案，不能再导入原项目数据。")
             return
@@ -1116,6 +1495,9 @@ class MainWindow(QMainWindow):
     def restore_lite_flow(self) -> None:
         if self._quitting or not self._ready:
             return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
+            return
         path = self._choose_archive("选择 Lite 整档备份（ZIP）")
         if not path:
             return
@@ -1147,6 +1529,9 @@ class MainWindow(QMainWindow):
 
     def create_backup_flow(self) -> None:
         if self._quitting or not self._ready:
+            return
+        if not self._profile_ready:
+            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
             return
         default_name = "agentluo-lite-backup.zip"
         path, _ = QFileDialog.getSaveFileName(self, "保存 Lite 整档备份", default_name, "Lite 备份 (*.zip)")
@@ -1187,6 +1572,8 @@ class MainWindow(QMainWindow):
             self._tray_hint_shown = True
             self.ui_state.setValue("tray_hint_shown", True)
             self.ui_state.sync()
+        self._tray_intent = True
+        self._core_foreground = False
         self.hide()
         event.ignore()
         self.call("set_window_state", ("tray",), {}, lambda payload: None)
@@ -1195,10 +1582,46 @@ class MainWindow(QMainWindow):
     def show_main(self) -> None:
         if self._quitting:
             return
+        was_visible = self.isVisible()
+        was_minimized = self.isMinimized() or bool(
+            self.windowState() & Qt.WindowState.WindowMinimized
+        )
+        in_tray = self._tray_intent
+        self._tray_intent = False
         self.showNormal()
         self.raise_()
         self.activateWindow()
-        self.call("set_window_state", ("foreground",), {}, lambda payload: None)
+        if in_tray or was_minimized or not was_visible or not self._core_foreground:
+            self._core_foreground = True
+            self.call("set_window_state", ("foreground",), {}, lambda payload: None)
+
+    def nativeEvent(self, event_type, message):  # noqa: N802
+        """捕获外部原生 ShowWindow/SW_RESTORE：Qt 不会因此自动跑 showEvent。"""
+        if (
+            sys.platform == "win32"
+            and message is not None
+            and not self._quitting
+            and not self._native_restore_active
+        ):
+            try:
+                from ctypes import wintypes
+
+                if bytes(event_type) == b"windows_generic_MSG":
+                    pointer = int(message)
+                    if not pointer:
+                        return super().nativeEvent(event_type, message)
+                    msg = wintypes.MSG.from_address(pointer)
+                    if msg.message == WM_SHOWWINDOW and int(msg.wParam) and (
+                        not self.isVisible() or self.isMinimized()
+                    ):
+                        self._native_restore_active = True
+                        try:
+                            self.show_main()
+                        finally:
+                            self._native_restore_active = False
+            except Exception:  # noqa: BLE001
+                log.debug("处理原生窗口显示消息失败", exc_info=True)
+        return super().nativeEvent(event_type, message)
 
     def request_quit(self) -> None:
         if self._quitting:

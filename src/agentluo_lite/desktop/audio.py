@@ -17,7 +17,6 @@ class AudioController(QObject):
 
     finished = Signal(str, str)  # play_id, status(completed/failed)
     progress = Signal(str, int, int)  # play_id, position_ms, duration_ms
-    started = Signal(str)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -73,7 +72,7 @@ class AudioController(QObject):
         target = Path(path)
         if not play_id or not path or not target.is_file():
             # 音频缺失：朗读缓存缺失不自动重新合成，直接回报失败
-            self._current = {"play_id": play_id, "kind": event.get("kind"), "truth": False}
+            self._current = {"play_id": play_id, "kind": event.get("kind")}
             self._reported = False
             self._local = local
             self._manual_stop = False
@@ -81,15 +80,13 @@ class AudioController(QObject):
             if not local and play_id:
                 self._finish("failed", delay_by_event_loop=True)
             return
-        self._current = {"play_id": play_id, "kind": event.get("kind"), "truth": False, "path": str(target), "event": event}
+        self._current = {"play_id": play_id, "kind": event.get("kind"), "path": str(target), "event": event}
         self._local = local
         self._manual_stop = False
         self._reported = False
         self._player.setSource(QUrl.fromLocalFile(str(target)))
         self._player.setPosition(0)
         self._player.play()
-        if not local:
-            self.started.emit(play_id)
 
     def stop(self, play_id: str | None = None) -> None:
         """核心要求停音（停止按钮/入托盘/切换档案）。不回报 completed。"""
@@ -124,7 +121,6 @@ class AudioController(QObject):
         self._reported = True
         play_id = str(self._current.get("play_id") or "")
         local = self._local
-        current = self._current
         self._current = None
         if not local and play_id:
             if delay_by_event_loop:
@@ -135,7 +131,6 @@ class AudioController(QObject):
                 self.finished.emit(play_id, status)
         elif local:
             self.progress.emit(play_id, 0, 0)
-        _ = current
 
     def _on_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
         if self._current is None or self._manual_stop:
