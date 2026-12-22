@@ -1,7 +1,7 @@
 # AgentluoChat-Lite 提交前检查清单
 
-> 规则：先写清单、再由独立安全检查 agent 审查通过，之后才允许 `git commit`；不推送到远端。
-> 当前状态：**已在本地提交（未推送远端）**；独立安全检查两轮，第二轮 **PASS WITH NOTES**，复审 Low 项已补强。分支 `feat/agentluochat-lite`。
+> 规则：先写清单、再经独立检查，之后才允许 `git commit`。自本次发布起，用户 2026-12-22 已要求并授权将 `feat/agentluochat-lite` 推送到远端；`dev` 与其他分支不变，逐项范围见下方第 7 节，本地提交仍须通过本节所列检查。
+> 第 1–6 节保留 2026-12-20 初版交付记录（`1299fb1`，已本地提交、未推送）。本轮修正见[第 7 节](#7-2026-12-21-修正清单)与[验证记录第 8 节](agentluochat-lite-verification.md#8-2026-12-21-修正记录)。初版的安全复审和截图不能替代本轮验收。分支 `feat/agentluochat-lite`。
 > 清单编写日期：2026-12-20。实现说明见 `README.md`，验证证据见 `docs/agentluochat-lite-verification.md`。
 
 ## 1. 本次改动文件清单
@@ -145,3 +145,15 @@
   - 复审 Note-3：未使用通话 ASR 文本 → 已删除 `resources/prompts/call_asr_instructions.txt`；`NOTICE.md` 已注明动态/日记提示词也按规格加入偏好变量。
   - 复审 Note-4：日记偏好断言不足 → 已在 `test_tasks.py` 保存全部五项偏好并断言日记提示词包含称呼/关系/表达风格。
   - 复审 Note-5（保留风险说明）：TTS 下载 URL 已校验 DNS 解析结果但 httpx 连接时会再次解析，理论上存在 TTL=0 的 DNS rebinding 窗口；已阻断明文 HTTP、字面量私网/回环/元数据、重定向与 `file:`，该理论边界在验证记录中如实保留。
+
+## 7. 2026-12-21 修正清单
+
+- [x] 保留原 11 项问题快照；逐项列出实现、回归与门禁。五类维护性改动包括共享文本和 SQLite 逻辑、封装私有状态、清除无用代码、统一配置规则、拆分长流程。见[验证记录](agentluochat-lite-verification.md#8-2026-12-21-修正记录)。
+- [x] 旧档案兼容：聊天库 v1 在迁移前生成 `chat.sqlite.v1.bak`，事务增加独立通话结果字段；备份失败中止迁移，迁移失败回滚。Lite 封装保持 v1，旧包可恢复；`test_storage.py` 覆盖上述路径。记忆库和设置未升版。
+- [x] [第一阶段](agentluochat-lite-gate1.md)第二轮通过；候选装配失败时的客户端资源管理追加 5 项聚焦回归，已纳入整合测试。
+- [x] 第二轮修订后整合：`tests/agentluochat` **266 passed in 130.86s**；覆盖入口的 Ruff、编译与 `git diff --check` 通过。临时安装根显式指定 Qt 插件路径后，真实原生 Live2D [截图](verification/agentluochat-lite/remediation/smoke-native.png)与[报告](verification/agentluochat-lite/remediation/smoke-native.json)已复核，退出码 0；单实例另由专项测试覆盖。
+- [x] [第二阶段](agentluochat-lite-gate2.md)第三轮独立复审通过：启动和退出、切档失败恢复与过期命令、最小化和托盘、动态草稿。生产引擎与 Qt 窗口探针确认，界面仍显示旧档案时的索引确认不会应用到新档案。
+- [x] 复核 `git status --short --branch --untracked-files=all` 和 `git diff --cached --name-status`：`HEAD` 保持 `1299fb1` 快照不变，暂存区为空，原始规格 ZIP 仍未跟踪，旧实现与资源无改动。
+- [x] 独立发布检查通过（对 `ca88979..1299fb1` 差异与本轮候选）：未发现运行数据、密钥材料、个人信息或本机用户路径；样例密钥均为占位值；旧实现、原始 ZIP、临时产物和 `.slim` 进度文件未纳入。
+- [x] 按依赖顺序分项提交，每项提交仅含本单元文件并通过 `git diff --cached --check`；随后用户 2026-12-22 明确授权，仅推送 `feat/agentluochat-lite` 到 `origin`，不改 `dev`、不强推、不建 PR 或 Release。
+- [ ] 发布前另验：真实模型、实机音频、干净机器构建、跨机恢复和资源再分发许可。本次离线通过不代表上述项目通过。

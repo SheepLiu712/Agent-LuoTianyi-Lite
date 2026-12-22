@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "ready": true,
+  "screenshot": "smoke-native.png",
+  "screenshot_ok": true,
+  "native_live2d": true,
+  "live2d_ready": true,
+  "live2d_error": "",
+  "expression_ids": [
+    "fear",
+    "angry",
+    "moemoe",
+    "dumb",
+    "normal",
+    "like",
+    "ease",
+    "resonate",
+    "sleepy",
+    "sad",
+    "sing",
+    "yanndere"
+  ],
+  "window_size": [
+    1180,
+    760
+  ],
+  "events_seen": 0,
+  "tray_available": true,
+  "models_ready": {
+    "chat": false,
+    "embedding": false,
+    "function": false,
+    "image": false,
+    "rerank": false,
+    "tts": false
+  },
+  "packaged_songs": true,
+  "root": "<temporary-install-root>",
+  "smoke": true,
+  "process_exit_code": 0,
+  "qt_plugin_path_source": "PySide6 package/plugins (child-process environment only)",
+  "core_stopped_log_confirmed": true,
+  "screenshot_sha256": "9c79314836a8cc0240e8fc64ae3a0c68e77cd14797183b4b707ed2b2fb5801b1"
+}
