@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from .settings import Endpoint, ModelConfigService
+from .settings import PURPOSES, Endpoint, ModelConfigService
 from .redaction import redact
 
 log = logging.getLogger(__name__)
@@ -91,15 +91,22 @@ class ModelClient:
         self.config = config
         self._owns = client is None
         self._transport = transport
-        self._client = client or httpx.AsyncClient(transport=transport, follow_redirects=False)
+        self._client: httpx.AsyncClient | None = client
         self._download_client: httpx.AsyncClient | None = None
         self.reference_loader = reference_loader
         self._active_requests = 0
         self._closed = False
 
+    def _ensure_client(self) -> httpx.AsyncClient:
+        if self._closed:
+            raise ModelError("模型客户端已关闭")
+        if self._client is None:
+            self._client = httpx.AsyncClient(transport=self._transport, follow_redirects=False)
+        return self._client
+
     @property
     def http(self) -> httpx.AsyncClient:
-        return self._client
+        return self._ensure_client()
 
     async def close(self) -> None:
         if self._closed:
@@ -111,10 +118,12 @@ class ModelClient:
             except Exception:  # noqa: BLE001
                 pass
             self._download_client = None
-        if self._owns:
+        if self._owns and self._client is not None:
             await self._client.aclose()
 
     def _downloader(self) -> httpx.AsyncClient:
+        if self._closed:
+            raise ModelError("模型客户端已关闭")
         if self._download_client is None:
             self._download_client = httpx.AsyncClient(transport=self._transport, follow_redirects=False)
         return self._download_client
@@ -212,6 +221,15 @@ class ModelClient:
             raise ModelNotReady(f"{purpose} 尚未就绪：{ep.reason or '缺少配置'}")
         return ep
 
+    def _resolve_endpoint(self, purpose: str, endpoint: Endpoint | None) -> Endpoint:
+        """使用显式传入的冻结端点，或读取当前配置；不做全局覆盖。"""
+        ep = endpoint if endpoint is not None else self.endpoint(purpose)
+        if ep.purpose != purpose:
+            raise ModelError(f"端点用途不匹配：{purpose}")
+        if not ep.ready or not ep.api_key:
+            raise ModelNotReady(f"{purpose} 尚未就绪：{ep.reason or '缺少配置'}")
+        return ep
+
     def _headers(self, ep: Endpoint, *, accept: str = "application/json") -> dict[str, str]:
         return {
             "Authorization": f"Bearer {ep.api_key}",
@@ -231,7 +249,9 @@ class ModelClient:
         last_exc: Exception | None = None
         for attempt in range(retries + 1):
             try:
-                response = await self._client.post(url, json=payload, headers=self._headers(ep), timeout=timeout)
+                response = await self.http.post(
+                    url, json=payload, headers=self._headers(ep), timeout=timeout
+                )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_exc = exc
                 if attempt < retries:
@@ -291,8 +311,9 @@ class ModelClient:
         json_mode: bool = False,
         extra_body: dict[str, Any] | None = None,
         timeout: float = 120.0,
+        endpoint: Endpoint | None = None,
     ) -> str:
-        ep = self.endpoint(purpose)
+        ep = self._resolve_endpoint(purpose, endpoint)
         url = _openai_url(ep.base_url, "chat/completions")
         payload = self._chat_payload(
             ep, messages, temperature=temperature, top_p=top_p, max_tokens=max_tokens,
@@ -331,7 +352,7 @@ class ModelClient:
         finish_reason: str | None = None
         saw_done = False
         try:
-            async with self._client.stream("POST", url, json=payload, headers=headers, timeout=timeout) as response:
+            async with self.http.stream("POST", url, json=payload, headers=headers, timeout=timeout) as response:
                 if response.status_code >= 400:
                     body = await response.aread()
                     raise _error_from_response(purpose, response, body)
@@ -372,7 +393,9 @@ class ModelClient:
         if finish_reason is None and not saw_done:
             raise ModelError(f"{purpose} 流式响应意外中断")
 
-    async def describe_image(self, prompt: str, image_data_url: str, *, timeout: float = 120.0) -> str:
+    async def describe_image(
+        self, prompt: str, image_data_url: str, *, timeout: float = 120.0, endpoint: Endpoint | None = None
+    ) -> str:
         messages = [
             {
                 "role": "user",
@@ -382,11 +405,13 @@ class ModelClient:
                 ],
             }
         ]
-        return await self.chat("image", messages, temperature=0.3, max_tokens=1024, timeout=timeout)
+        return await self.chat("image", messages, temperature=0.3, max_tokens=1024, timeout=timeout, endpoint=endpoint)
 
     # ---------- 向量 ----------
-    async def embed(self, texts: Sequence[str], *, timeout: float = 30.0) -> list[list[float]]:
-        ep = self.endpoint("embedding")
+    async def embed(
+        self, texts: Sequence[str], *, timeout: float = 30.0, endpoint: Endpoint | None = None
+    ) -> list[list[float]]:
+        ep = self._resolve_endpoint("embedding", endpoint)
         items = [str(text) for text in texts]
         if not items:
             return []
@@ -421,8 +446,16 @@ class ModelClient:
         return [indexed[index] for index in range(len(items))]
 
     # ---------- 重排 ----------
-    async def rerank(self, query: str, documents: Sequence[str], *, top_n: int | None = None, timeout: float = 30.0) -> list[tuple[int, float]]:
-        ep = self.endpoint("rerank")
+    async def rerank(
+        self,
+        query: str,
+        documents: Sequence[str],
+        *,
+        top_n: int | None = None,
+        timeout: float = 30.0,
+        endpoint: Endpoint | None = None,
+    ) -> list[tuple[int, float]]:
+        ep = self._resolve_endpoint("rerank", endpoint)
         docs = [str(doc) for doc in documents]
         if not docs:
             return []
@@ -465,8 +498,9 @@ class ModelClient:
         channels: int = 1,
         rate: float = 1.0,
         timeout: float = 300.0,
+        endpoint: Endpoint | None = None,
     ) -> bytes:
-        ep = self.endpoint("tts")
+        ep = self._resolve_endpoint("tts", endpoint)
         if not text.strip():
             raise ModelError("TTS 文本为空")
         if not reference_audio:
@@ -511,28 +545,49 @@ class ModelClient:
         return content
 
     # ---------- 验证 ----------
-    async def verify(self, purpose: str) -> tuple[bool, str]:
+    async def verify(self, purpose: str, *, endpoint: Endpoint | None = None) -> tuple[bool, str]:
+        if purpose not in PURPOSES:
+            return False, f"未知用途：{purpose}"
+        if purpose == "tts" and self.reference_loader is None:
+            return False, "缺少参考音频"
         try:
+            ep = self._resolve_endpoint(purpose, endpoint)
             if purpose in {"chat", "function"}:
-                await self.chat(purpose, [{"role": "user", "content": "请只回复：OK"}], temperature=0, max_tokens=16, timeout=30)
+                await self.chat(
+                    purpose,
+                    [{"role": "user", "content": "请只回复：OK"}],
+                    temperature=0,
+                    max_tokens=16,
+                    timeout=30,
+                    endpoint=ep,
+                )
                 return True, "连接正常"
             if purpose == "embedding":
-                vectors = await self.embed(["连接验证"], timeout=30)
+                vectors = await self.embed(["连接验证"], timeout=30, endpoint=ep)
                 return True, f"向量正常（维度 {len(vectors[0])}）"
             if purpose == "rerank":
-                results = await self.rerank("连接验证", ["连接验证", "无关文本"], top_n=2, timeout=30)
+                results = await self.rerank("连接验证", ["连接验证", "无关文本"], top_n=2, timeout=30, endpoint=ep)
                 return True, f"重排正常（返回 {len(results)} 条）"
             if purpose == "image":
                 tiny_png = (
                     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
                 )
-                await self.describe_image("请只回复：图片可用", tiny_png, timeout=30)
+                await self.describe_image("请只回复：图片可用", tiny_png, timeout=30, endpoint=ep)
                 return True, "图片理解连接正常"
             if purpose == "tts":
-                if self.reference_loader is None:
-                    return False, "缺少参考音频"
                 audio, mime, _name = self.reference_loader("normal")
-                blob = await self.synthesize_tts("你好，我是洛天依。", audio, mime, timeout=300)
+                tts_extra = ep.extra or {}
+                blob = await self.synthesize_tts(
+                    "你好，我是洛天依。",
+                    audio,
+                    mime,
+                    output_format=str(tts_extra.get("format") or "wav"),
+                    sample_rate=int(tts_extra.get("sample_rate") or 48000),
+                    channels=int(tts_extra.get("channels") or 1),
+                    rate=float(tts_extra.get("rate") or 1.0),
+                    timeout=300,
+                    endpoint=ep,
+                )
                 return True, f"合成正常（{len(blob)} 字节）"
             return False, f"未知用途：{purpose}"
         except ModelNotReady as exc:
