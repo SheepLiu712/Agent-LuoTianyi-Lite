@@ -55,7 +55,6 @@ class StageWidget(QWidget):
         super().__init__(parent)
         self.live = Live2DWidget(resources, self)
         self.live.touched.connect(self.touched.emit)
-        self.background = QPixmap(str(resources / "live2d/backgrounds/bg2.jpg"))
         self.frames = [QPixmap(str(resources / "gui" / f"thinking_bubble{i}.png")) for i in range(1, 4)]
         self.frame = 0
         self.thinking = QLabel(self)
@@ -69,14 +68,6 @@ class StageWidget(QWidget):
         self.lyric.hide()
         for label in (self.thinking, self.lyric):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        size = self.background.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
-        painter.drawPixmap((self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
-                           size.width(), size.height(), self.background)
-        painter.end()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
