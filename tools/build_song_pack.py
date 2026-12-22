@@ -94,40 +94,82 @@ def _find_audio(song_dir: Path, title: str) -> Path | None:
     return None
 
 
-def _safe_rel(path: Path, base: Path) -> str:
+def _find_song_json(song_dir: Path) -> tuple[dict[str, Any], Path] | None:
+    json_files = sorted(p for p in song_dir.glob("*.json") if p.name != "workflow_status.json")
+    for candidate in json_files:
+        try:
+            loaded = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(loaded, dict) and isinstance(loaded.get("segments"), list):
+            return loaded, candidate
+    return None
+
+
+def _load_aliases(songs_dir: Path) -> dict[str, set[str]]:
+    # 可选别名来自旧 metadata.json（wished_songs 的 unified/safe 名称）
+    alias_map: dict[str, set[str]] = {}
+    meta_file = songs_dir / "metadata.json"
+    if not meta_file.is_file():
+        return alias_map
     try:
-        return path.resolve().relative_to(base.resolve()).as_posix()
-    except ValueError:
-        return path.name
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        for item in (meta.get("wished_songs") or {}).values():
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("unified_name") or item.get("safe_name") or "").strip()
+            safe = str(item.get("safe_name") or "").strip()
+            if title and safe and safe != title:
+                alias_map.setdefault(title, set()).add(safe)
+    except (OSError, ValueError):
+        pass
+    return alias_map
 
 
-def _process_segment(
-    *,
-    title: str, song_id: str, segment_index: int, raw: dict[str, Any], audio_path: Path,
-    out_dir: Path, report: dict[str, Any],
-) -> dict[str, Any] | None:
-    import numpy as np
-    import soundfile as sf
+def _load_song_inputs(
+    songs_dir: Path, song_filter: list[str] | None, max_songs: int | None,
+) -> tuple[dict[str, set[str]], list[Path]]:
+    if not songs_dir.is_dir():
+        raise SystemExit(f"歌曲目录不存在：{songs_dir}")
+    base = songs_dir / "songs" if (songs_dir / "songs").is_dir() else songs_dir
+    alias_map = _load_aliases(songs_dir)
+    directories = sorted([p for p in base.iterdir() if p.is_dir()], key=lambda p: p.name)
+    if song_filter:
+        wanted = {s.strip().lower() for s in song_filter if s.strip()}
+        directories = [p for p in directories if p.name.lower() in wanted]
+    if max_songs is not None:
+        directories = directories[: max(0, int(max_songs))]
+    return alias_map, directories
 
-    seg_label = f"{title}#{segment_index}"
-    description = str(raw.get("description") or f"段落{segment_index}").strip() or f"段落{segment_index}"
+
+def _exclude_segment(report: dict[str, Any], title: str, seg_label: str, reason: str) -> None:
+    report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": reason})
+
+
+def _segment_times(
+    raw: dict[str, Any], title: str, seg_label: str, report: dict[str, Any],
+) -> tuple[float, float] | None:
     try:
         start = float(raw.get("start_time"))
         end = float(raw.get("end_time"))
     except (TypeError, ValueError):
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "起止时间不是数字"})
+        _exclude_segment(report, title, seg_label, "起止时间不是数字")
         return None
     if not (math.isfinite(start) and math.isfinite(end)) or start < 0 or end <= start:
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "起止时间非法"})
+        _exclude_segment(report, title, seg_label, "起止时间非法")
         return None
     if end - start > MAX_SEGMENT_SECONDS + 0.01 or end - start < MIN_SEGMENT_SECONDS - 0.01:
-        report["excluded_segments"].append(
-            {"song": title, "segment": seg_label, "reason": f"唱段时长 {end - start:.2f}s 超出允许范围"}
-        )
+        _exclude_segment(report, title, seg_label, f"唱段时长 {end - start:.2f}s 超出允许范围")
         return None
+    return start, end
+
+
+def _segment_lines(
+    raw: dict[str, Any], title: str, seg_label: str, start: float, end: float, report: dict[str, Any],
+) -> list[dict[str, Any]] | None:
     lyrics = raw.get("lyrics")
     if not isinstance(lyrics, list) or not lyrics:
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "缺少歌词行"})
+        _exclude_segment(report, title, seg_label, "缺少歌词行")
         return None
     lines: list[dict[str, Any]] = []
     cursor = start
@@ -136,7 +178,7 @@ def _process_segment(
     previous_start = seg_start_ms
     for idx, item in enumerate(lyrics):
         if not isinstance(item, dict):
-            report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"第 {idx + 1} 行歌词格式非法"})
+            _exclude_segment(report, title, seg_label, f"第 {idx + 1} 行歌词格式非法")
             return None
         text = str(item.get("content") or "").strip()
         try:
@@ -144,66 +186,84 @@ def _process_segment(
         except (TypeError, ValueError):
             duration = -1.0
         if not text:
-            report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"第 {idx + 1} 行歌词为空"})
+            _exclude_segment(report, title, seg_label, f"第 {idx + 1} 行歌词为空")
             return None
         if not math.isfinite(duration) or duration <= 0:
-            report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"第 {idx + 1} 行时长非法"})
+            _exclude_segment(report, title, seg_label, f"第 {idx + 1} 行时长非法")
             return None
         line_start_ms = int(round(cursor * 1000))
         line_end_ms = int(round((cursor + duration) * 1000))
         if line_start_ms < 0 or line_end_ms <= line_start_ms or line_start_ms < previous_start:
-            report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"第 {idx + 1} 行时间顺序非法"})
+            _exclude_segment(report, title, seg_label, f"第 {idx + 1} 行时间顺序非法")
             return None
         if line_end_ms > seg_end_ms:
-            report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"第 {idx + 1} 行越过唱段终点"})
+            _exclude_segment(report, title, seg_label, f"第 {idx + 1} 行越过唱段终点")
             return None
         lines.append({"start_ms": line_start_ms, "end_ms": line_end_ms, "text": text})
         previous_start = line_start_ms
         cursor += duration
+    return lines
+
+
+def _clip_audio_pcm(
+    audio_path: Path, start: float, end: float, title: str, seg_label: str, report: dict[str, Any],
+) -> tuple[Any, int] | None:
+    import numpy as np
+    import soundfile as sf
+
     try:
         info = sf.info(str(audio_path))
     except Exception as exc:  # noqa: BLE001
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"音频无法解码（{type(exc).__name__}）"})
+        _exclude_segment(report, title, seg_label, f"音频无法解码（{type(exc).__name__}）")
         return None
     if start >= info.frames / info.samplerate or end > info.frames / info.samplerate + 0.02:
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "唱段越过音频实际时长"})
+        _exclude_segment(report, title, seg_label, "唱段越过音频实际时长")
         return None
     start_frame = int(round(start * info.samplerate))
     end_frame = min(int(round(end * info.samplerate)), int(info.frames))
     if end_frame - start_frame < int(0.5 * info.samplerate):
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "裁剪后音频过短"})
+        _exclude_segment(report, title, seg_label, "裁剪后音频过短")
         return None
     try:
-        data, samplerate = sf.read(str(audio_path), start=start_frame, frames=end_frame - start_frame, dtype="float32", always_2d=True)
+        data, samplerate = sf.read(
+            str(audio_path), start=start_frame, frames=end_frame - start_frame, dtype="float32", always_2d=True,
+        )
     except Exception as exc:  # noqa: BLE001
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"裁剪读取失败（{type(exc).__name__}）"})
+        _exclude_segment(report, title, seg_label, f"裁剪读取失败（{type(exc).__name__}）")
         return None
     if data.size == 0 or not np.all(np.isfinite(data)):
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "裁剪数据为空或包含非有限值"})
+        _exclude_segment(report, title, seg_label, "裁剪数据为空或包含非有限值")
         return None
     rms = float(np.sqrt(np.mean(np.square(data, dtype=np.float64))))
     peak = float(np.max(np.abs(data)))
     if rms <= 1e-6 or peak <= 1e-6:
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "唱段为静音"})
+        _exclude_segment(report, title, seg_label, "唱段为静音")
         return None
     gain = min(TARGET_RMS / rms, MAX_GAIN, MAX_PEAK / peak)
     processed = np.clip(data * gain, -MAX_PEAK, MAX_PEAK).astype(np.float32)
-    duration_ms = int(round(len(processed) / samplerate * 1000))
-    if duration_ms <= 0:
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "裁剪后时长非法"})
-        return None
+    return processed, int(samplerate)
+
+
+def _clip_lines_to_audio(
+    lines: list[dict[str, Any]], seg_start_ms: int, duration_ms: int, title: str, seg_label: str, report: dict[str, Any],
+) -> list[dict[str, Any]] | None:
     # 将每行限制在实际裁剪时长内
     final_lines: list[dict[str, Any]] = []
     for line in lines:
         line_start = min(line["start_ms"] - seg_start_ms, duration_ms - 1)
         line_end = min(line["end_ms"] - seg_start_ms, duration_ms)
         if line_start < 0 or line_end <= line_start:
-            report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": "歌词行映射到裁剪音频后越界"})
+            _exclude_segment(report, title, seg_label, "歌词行映射到裁剪音频后越界")
             return None
         final_lines.append({"start_ms": int(line_start), "end_ms": int(line_end), "text": line["text"]})
-    segment_id = f"seg{segment_index:02d}"
-    rel_path = f"segments/{song_id}/{segment_id}.wav"
-    target = out_dir / rel_path
+    return final_lines
+
+
+def _write_segment_wav(
+    target: Path, processed: Any, samplerate: int, duration_ms: int, title: str, seg_label: str, report: dict[str, Any],
+) -> bool:
+    import soundfile as sf
+
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     try:
@@ -219,7 +279,41 @@ def _process_segment(
         except OSError:
             pass
         target.unlink(missing_ok=True)
-        report["excluded_segments"].append({"song": title, "segment": seg_label, "reason": f"写出音频失败（{type(exc).__name__}）"})
+        _exclude_segment(report, title, seg_label, f"写出音频失败（{type(exc).__name__}）")
+        return False
+    return True
+
+
+def _process_segment(
+    *,
+    title: str, song_id: str, segment_index: int, raw: dict[str, Any], audio_path: Path,
+    out_dir: Path, report: dict[str, Any],
+) -> dict[str, Any] | None:
+    seg_label = f"{title}#{segment_index}"
+    description = str(raw.get("description") or f"段落{segment_index}").strip() or f"段落{segment_index}"
+    times = _segment_times(raw, title, seg_label, report)
+    if times is None:
+        return None
+    start, end = times
+    lines = _segment_lines(raw, title, seg_label, start, end, report)
+    if lines is None:
+        return None
+    clipped = _clip_audio_pcm(audio_path, start, end, title, seg_label, report)
+    if clipped is None:
+        return None
+    processed, samplerate = clipped
+    duration_ms = int(round(len(processed) / samplerate * 1000))
+    if duration_ms <= 0:
+        _exclude_segment(report, title, seg_label, "裁剪后时长非法")
+        return None
+    seg_start_ms = int(round(start * 1000))
+    seg_end_ms = int(round(end * 1000))
+    final_lines = _clip_lines_to_audio(lines, seg_start_ms, duration_ms, title, seg_label, report)
+    if final_lines is None:
+        return None
+    segment_id = f"seg{segment_index:02d}"
+    rel_path = f"segments/{song_id}/{segment_id}.wav"
+    if not _write_segment_wav(out_dir / rel_path, processed, samplerate, duration_ms, title, seg_label, report):
         return None
     return {
         "segment_id": segment_id,
@@ -231,6 +325,90 @@ def _process_segment(
         "source_start_ms": seg_start_ms,
         "source_end_ms": seg_end_ms,
     }
+
+
+def _build_song(
+    *, song_dir: Path, alias_map: dict[str, set[str]], used_ids: set[str], staging: Path, report: dict[str, Any],
+) -> dict[str, Any] | None:
+    found = _find_song_json(song_dir)
+    if found is None:
+        report["excluded_songs"].append({"song": song_dir.name, "reason": "缺少歌曲 JSON 或 segments"})
+        return None
+    song, song_json_path = found
+    title = str(song.get("title") or song_dir.name).strip()
+    audio = _find_audio(song_dir, title) or _find_audio(song_dir, song_json_path.stem)
+    if audio is None:
+        report["excluded_songs"].append({"song": title, "reason": "缺少可解码的音频文件"})
+        return None
+    song_id = _song_id(title, used_ids)
+    segments: list[dict[str, Any]] = []
+    for index, raw in enumerate(song.get("segments") or [], start=1):
+        if not isinstance(raw, dict):
+            _exclude_segment(report, title, f"{title}#{index}", "唱段结构非法")
+            continue
+        processed = _process_segment(
+            title=title, song_id=song_id, segment_index=index, raw=raw, audio_path=audio,
+            out_dir=staging, report=report,
+        )
+        if processed is not None:
+            segments.append(processed)
+    if not segments:
+        shutil.rmtree(staging / "segments" / song_id, ignore_errors=True)
+        report["excluded_songs"].append({"song": title, "reason": "没有通过校验的唱段"})
+        return None
+    # 仅保留产物中实际存在的唱段
+    aliases = sorted({a for a in (alias_map.get(title) or set()) if a and a != title})
+    if song_dir.name != title and song_dir.name not in aliases:
+        aliases.append(song_dir.name)
+    return {
+        "song_id": song_id,
+        "title": title,
+        "aliases": aliases,
+        "emotion_tags": [str(t) for t in (song.get("emotion_tags") or []) if isinstance(t, str)][:8],
+        "version": str(song.get("version") or ""),
+        "segments": segments,
+    }
+
+
+def _verify_staged_pack(staging: Path, report: dict[str, Any]) -> int:
+    loaded = json.loads((staging / "catalog.json").read_text(encoding="utf-8"))
+    root = staging.resolve()
+    checked_segments = 0
+    import soundfile as sf
+
+    for song in loaded.get("songs", []):
+        for seg in song.get("segments", []):
+            rel = str(seg.get("audio_rel_path") or "")
+            audio_out = (staging / rel).resolve()
+            if root not in audio_out.parents or not audio_out.is_file():
+                raise RuntimeError(f"产物核验失败：缺少音频 {rel}")
+            info = sf.info(str(audio_out))
+            written_ms = int(round(info.frames / info.samplerate * 1000))
+            if abs(written_ms - int(seg.get("duration_ms") or 0)) > 50:
+                raise RuntimeError(f"产物核验失败：时长不符 {rel}")
+            last_start = -1
+            for line in seg.get("lines", []):
+                start, end = int(line["start_ms"]), int(line["end_ms"])
+                if start < 0 or end <= start or end > written_ms or start < last_start:
+                    raise RuntimeError(f"产物核验失败：歌词行越界 {rel}")
+                last_start = start
+            checked_segments += 1
+            report["audio_bytes"] += audio_out.stat().st_size
+    return checked_segments
+
+
+def _publish_pack(staging: Path, output: Path) -> None:
+    backup = output.with_name(output.name + ".old-" + str(os.getpid()))
+    if output.exists():
+        os.replace(output, backup)
+    try:
+        os.replace(staging, output)
+    except Exception:
+        if backup.exists() and not output.exists():
+            os.replace(backup, output)
+        raise
+    else:
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def build(
@@ -257,85 +435,18 @@ def build(
     }
     try:
         songs_out: list[dict[str, Any]] = []
-        used_ids: set[str] = set()
         if songs_dir is not None:
-            if not songs_dir.is_dir():
-                raise SystemExit(f"歌曲目录不存在：{songs_dir}")
-            base = songs_dir / "songs" if (songs_dir / "songs").is_dir() else songs_dir
-            # 可选别名来自旧 metadata.json（wished_songs 的 unified/safe 名称）
-            alias_map: dict[str, set[str]] = {}
-            meta_file = songs_dir / "metadata.json"
-            if meta_file.is_file():
-                try:
-                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
-                    for item in (meta.get("wished_songs") or {}).values():
-                        if not isinstance(item, dict):
-                            continue
-                        title = str(item.get("unified_name") or item.get("safe_name") or "").strip()
-                        safe = str(item.get("safe_name") or "").strip()
-                        if title and safe and safe != title:
-                            alias_map.setdefault(title, set()).add(safe)
-                except (OSError, ValueError):
-                    pass
-            directories = sorted([p for p in base.iterdir() if p.is_dir()], key=lambda p: p.name)
-            if song_filter:
-                wanted = {s.strip().lower() for s in song_filter if s.strip()}
-                directories = [p for p in directories if p.name.lower() in wanted]
-            if max_songs is not None:
-                directories = directories[: max(0, int(max_songs))]
+            alias_map, directories = _load_song_inputs(songs_dir, song_filter, max_songs)
+            used_ids: set[str] = set()
             for song_dir in directories:
-                json_files = sorted(p for p in song_dir.glob("*.json") if p.name != "workflow_status.json")
-                song = None
-                song_json_path = None
-                for candidate in json_files:
-                    try:
-                        loaded = json.loads(candidate.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        continue
-                    if isinstance(loaded, dict) and isinstance(loaded.get("segments"), list):
-                        song = loaded
-                        song_json_path = candidate
-                        break
-                if song is None or song_json_path is None:
-                    report["excluded_songs"].append({"song": song_dir.name, "reason": "缺少歌曲 JSON 或 segments"})
-                    continue
-                title = str(song.get("title") or song_dir.name).strip()
-                audio = _find_audio(song_dir, title) or _find_audio(song_dir, song_json_path.stem)
-                if audio is None:
-                    report["excluded_songs"].append({"song": title, "reason": "缺少可解码的音频文件"})
-                    continue
-                song_id = _song_id(title, used_ids)
-                segments: list[dict[str, Any]] = []
-                for index, raw in enumerate(song.get("segments") or [], start=1):
-                    if not isinstance(raw, dict):
-                        report["excluded_segments"].append({"song": title, "segment": f"{title}#{index}", "reason": "唱段结构非法"})
-                        continue
-                    processed = _process_segment(
-                        title=title, song_id=song_id, segment_index=index, raw=raw, audio_path=audio,
-                        out_dir=staging, report=report,
-                    )
-                    if processed is not None:
-                        segments.append(processed)
-                if not segments:
-                    shutil.rmtree(staging / "segments" / song_id, ignore_errors=True)
-                    report["excluded_songs"].append({"song": title, "reason": "没有通过校验的唱段"})
-                    continue
-                # 仅保留产物中实际存在的唱段
-                aliases = sorted({a for a in (alias_map.get(title) or set()) if a and a != title})
-                if song_dir.name != title and song_dir.name not in aliases:
-                    aliases.append(song_dir.name)
-                songs_out.append(
-                    {
-                        "song_id": song_id,
-                        "title": title,
-                        "aliases": aliases,
-                        "emotion_tags": [str(t) for t in (song.get("emotion_tags") or []) if isinstance(t, str)][:8],
-                        "version": str(song.get("version") or ""),
-                        "segments": segments,
-                    }
+                song = _build_song(
+                    song_dir=song_dir, alias_map=alias_map, used_ids=used_ids, staging=staging, report=report,
                 )
+                if song is None:
+                    continue
+                songs_out.append(song)
                 report["included_songs"] += 1
-                report["included_segments"] += len(segments)
+                report["included_segments"] += len(song["segments"])
         catalog = {
             "pack_version": PACK_VERSION,
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -343,30 +454,7 @@ def build(
         }
         _atomic_write_json(staging / "catalog.json", catalog)
         _atomic_write_json(staging / "knowledge.json", knowledge)
-        # ---------- 产物核验 ----------
-        loaded = json.loads((staging / "catalog.json").read_text(encoding="utf-8"))
-        root = staging.resolve()
-        checked_segments = 0
-        import soundfile as sf
-
-        for song in loaded.get("songs", []):
-            for seg in song.get("segments", []):
-                rel = str(seg.get("audio_rel_path") or "")
-                audio_out = (staging / rel).resolve()
-                if root not in audio_out.parents or not audio_out.is_file():
-                    raise RuntimeError(f"产物核验失败：缺少音频 {rel}")
-                info = sf.info(str(audio_out))
-                written_ms = int(round(info.frames / info.samplerate * 1000))
-                if abs(written_ms - int(seg.get("duration_ms") or 0)) > 50:
-                    raise RuntimeError(f"产物核验失败：时长不符 {rel}")
-                last_start = -1
-                for line in seg.get("lines", []):
-                    start, end = int(line["start_ms"]), int(line["end_ms"])
-                    if start < 0 or end <= start or end > written_ms or start < last_start:
-                        raise RuntimeError(f"产物核验失败：歌词行越界 {rel}")
-                    last_start = start
-                checked_segments += 1
-                report["audio_bytes"] += audio_out.stat().st_size
+        checked_segments = _verify_staged_pack(staging, report)
         report["catalog_schema"] = "agentluo-song-pack"
         report["checked_segments"] = checked_segments
         report["counts"] = {"songs": len(songs_out), "segments": checked_segments, "knowledge": len(knowledge)}
@@ -375,17 +463,7 @@ def build(
         report["elapsed_s"] = round(time.time() - started, 2)
         _atomic_write_json(staging / "build_report.json", report)
         # 原子替换产物目录
-        backup = output.with_name(output.name + ".old-" + str(os.getpid()))
-        if output.exists():
-            os.replace(output, backup)
-        try:
-            os.replace(staging, output)
-        except Exception:
-            if backup.exists() and not output.exists():
-                os.replace(backup, output)
-            raise
-        else:
-            shutil.rmtree(backup, ignore_errors=True)
+        _publish_pack(staging, output)
         return report
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
