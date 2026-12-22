@@ -1610,3 +1610,47 @@ def test_moment_editor_keeps_multiline_draft_until_published(window_factory, qt_
     _pump(qt_app)
     assert not moments.editor.isVisible()
     assert not moments.new_post.toPlainText()
+
+
+def test_comment_drafts_follow_post_and_diary_is_read_only(window_factory, qt_app):
+    from PySide6.QtTest import QTest
+
+    window, engine = window_factory(show=True)
+    window.moments_btn.click()
+    _pump(qt_app)
+    dialog = window.moments_dialog
+    posts = [
+        dict(id=key, content=key, source_type=kind, author_type="agent", status="published", allow_comment=True)
+        for key, kind in [("晚霞", "citywalk"), ("练琴", "song_learned"), ("日记", "diary")]
+    ]
+    engine.respond(engine.take("moments_list", -1), value={"posts": posts})
+    _pump(qt_app)
+
+    def select(row):
+        dialog.post_list.setCurrentRow(row)
+        request = engine.take("moment_detail")
+        assert request["args"] == (posts[row]["id"],)
+        engine.respond(request, value=posts[row])
+        _pump(qt_app)
+
+    select(0)
+    dialog.comment_input.setPlainText("好漂亮")
+    select(1)
+    assert not dialog.comment_input.toPlainText()
+    dialog.comment_input.setPlainText("好听")
+    select(2)
+    assert not dialog.comment_btn.isEnabled()
+    assert not dialog.comment_input.isEnabled()
+    select(0)
+    assert dialog.comment_input.toPlainText() == "好漂亮"
+    dialog.comment_input.moveCursor(dialog.comment_input.textCursor().MoveOperation.End)
+    QTest.keyClick(dialog.comment_input, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    dialog.comment_input.insertPlainText("在哪儿拍的？")
+    assert not engine.pending("comment")
+    QTest.keyClick(dialog.comment_input, Qt.Key.Key_Return)
+    sent = engine.take("comment")
+    assert sent["args"] == ("晚霞", "好漂亮\n在哪儿拍的？")
+    select(1)
+    engine.respond(sent, value={"id": "reply"})
+    _pump(qt_app)
+    assert dialog.comment_input.toPlainText() == "好听"

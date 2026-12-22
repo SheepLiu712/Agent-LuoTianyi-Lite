@@ -946,7 +946,7 @@ class Core:
         return {"deleted": deleted}
 
     # ------------------------------------------------------------------ 动态
-    async def moments_list(self, limit: int = 50, before: str | None = None) -> dict[str, Any]:
+    async def moments_list(self, limit: int = 50, before: str | tuple[str, str] | None = None) -> dict[str, Any]:
         return self.moments.list_posts(limit=limit, before=before)
 
     async def moment_detail(self, post_id: str) -> dict[str, Any]:

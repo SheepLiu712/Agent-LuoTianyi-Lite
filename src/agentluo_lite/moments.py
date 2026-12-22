@@ -206,24 +206,29 @@ class MomentsService:
         ))
         return posts + comments
 
-    def list_posts(self, *, limit: int = 50, before: str | None = None) -> dict[str, Any]:
+    def list_posts(self, *, limit: int = 50, before: str | tuple[str, str] | None = None) -> dict[str, Any]:
         clauses = ["status='published'"]
         params: list[Any] = []
-        if before:
+        if isinstance(before, tuple):
+            # 同一秒内可能有多条导入记录，翻页边界必须与排序使用相同的两列。
+            clauses.append("(created_at, id) < (?, ?)")
+            params.extend(before)
+        elif before:
             clauses.append("created_at < ?")
             params.append(before)
-        params.append(max(1, min(int(limit), 200)))
+        limit = max(1, min(int(limit), 200))
+        params.append(limit + 1)
         rows = self.db.query(
             f"SELECT * FROM dynamic_posts WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT ?",
             params,
         )
         posts = []
-        for row in rows:
+        for row in rows[:limit]:
             count = int(self.db.scalar(
                 "SELECT COUNT(*) FROM dynamic_comments WHERE dynamic_id=? AND status='published'", (row["id"],), default=0
             ))
             posts.append(_post_view(row, comment_count=count))
-        return {"posts": posts, "unread": self.unread_count(), "has_more": len(rows) >= int(limit)}
+        return {"posts": posts, "unread": self.unread_count(), "has_more": len(rows) > limit}
 
     def get_post(self, post_id: str) -> dict[str, Any] | None:
         row = self.db.query_one("SELECT * FROM dynamic_posts WHERE id=? AND status='published'", (post_id,))

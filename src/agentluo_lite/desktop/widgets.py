@@ -71,14 +71,14 @@ class ImagePreviewDialog(QDialog):
 
 
 class AvatarBadge(QLabel):
-    def __init__(self, text: str, *, background: str, parent: QWidget | None = None) -> None:
+    def __init__(self, text: str, *, background: str, size: int = 34, parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self._text = text
         self._background = background
-        self.setFixedSize(34, 34)
+        self.setFixedSize(size, size)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setStyleSheet(
-            f"background: {background}; color: #ffffff; border-radius: 17px; font-weight: 600; font-size: 13px;"
+            f"background: {background}; color: #ffffff; border-radius: {self.width() // 2}px; font-weight: 600; font-size: 13px;"
         )
 
     def set_image(self, path: str) -> None:
@@ -87,9 +87,9 @@ class AvatarBadge(QLabel):
             self.setPixmap(QPixmap())
             self.setText(self._text)
             return
-        pix = pix.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        pix = pix.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
         self.setPixmap(pix)
-        self.setStyleSheet(f"border-radius: 17px; background: {self._background};")
+        self.setStyleSheet(f"border-radius: {self.width() // 2}px; background: {self._background};")
         self.setMask(QRegion(self.rect(), QRegion.RegionType.Ellipse))
 
 

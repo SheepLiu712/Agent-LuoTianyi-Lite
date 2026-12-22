@@ -339,7 +339,8 @@ def test_moments_publish_survives_query_reload_and_preserves_new_draft(window_fa
         },
     )
     dui._pump(qt_app)
-    assert moments.post_list.count() == 1
+    assert moments.post_list.item(1).text() == "已经到底了"
+    assert moments.post_list.currentRow() == 0
     for req in list(engine.pending("moment_detail")):
         engine.respond(req, value={"id": "post-1", "author_type": "user", "created_at": "2026-12-21T10:00:00", "content": "第一条动态", "image_refs": [], "comments": [], "allow_comment": True, "status": "published", "source_type": "post"})
         break
@@ -435,7 +436,7 @@ def test_moments_comment_survives_query_reload_and_wrong_profile_does_not_clear(
         ),
     )
     dui._pump(qt_app)
-    assert moments.comment_list.count() == 1
+    assert "评论内容" in [label.text() for label in moments.detail.findChildren(dui.QLabel)]
 
     # 错档案迟到评论成功不得清掉新输入的草稿
     moments.comment_input.setPlainText("错档案旧评论")
