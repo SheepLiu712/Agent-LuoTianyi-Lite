@@ -82,6 +82,7 @@ class Live2DWidget(QOpenGLWidget):
             live2d.glInit()
             self.model = live2d.LAppModel()
             self.model.LoadModelJson(self.model_path)
+            self.model.SetScale(1.5)
             self.model.SetAutoBlinkEnable(True)
             self.model.SetAutoBreathEnable(True)
             try:
