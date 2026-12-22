@@ -244,3 +244,107 @@ def test_packaged_song_pack_contract() -> None:
                 previous_start, previous_end = start, end
             segment_total += 1
     assert segment_total == 11
+
+
+def _function_requests(backend) -> list[dict]:
+    return [r for r in backend.requests if r["url"].endswith("/chat/completions") and not r["body"].get("stream")]
+
+
+@pytest.mark.asyncio
+async def test_prepare_only_catalog_named_shortcuts_bypass_function_model(paths, backend) -> None:
+    _write_pack(paths.resources)
+    core = make_core(paths, backend)
+    try:
+        await configure_one_key(core)
+        # 只有歌名严格命中曲库的显式点唱才可绕过功能模型
+        for text in ("唱一首测试小星星", "点歌 小星星", "唱首歌 测试小星星"):
+            before = len(_function_requests(backend))
+            plan = await core.singing.prepare(text)
+            assert plan is not None and plan.kind == "sing" and plan.segment is not None, text
+            assert plan.selection is not None and plan.selection.song_id == "s_star"
+            assert len(_function_requests(backend)) == before, text
+        # /唱 是显式命令：命中唱，未命中诚实拒绝，不调用功能模型
+        before = len(_function_requests(backend))
+        direct = await core.singing.prepare("/唱 测试小星星")
+        assert direct is not None and direct.kind == "sing"
+        missing = await core.singing.prepare("/唱 不存在的歌")
+        assert missing is not None and missing.kind == "no_match" and missing.segment is None
+        assert "不能唱" in missing.context and "不承诺" in missing.context
+        assert len(_function_requests(backend)) == before
+        # 只有资料没有可唱资源：诚实 no_match，不触发功能模型/播放
+        known = await core.singing.prepare("唱一首只有资料的歌")
+        assert known is not None and known.kind == "no_match" and known.segment is None
+        assert "不能唱" in known.context and "不承诺" in known.context
+        assert len(_function_requests(backend)) == before
+        assert not backend.get_requests  # 不下载任何资源
+        assert core.chat_db.query("SELECT * FROM messages WHERE kind='sing'") == []
+    finally:
+        await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_prepare_natural_mood_random_ability_and_cancellation_go_to_function_model(paths, backend) -> None:
+    _write_pack(paths.resources)
+    core = make_core(paths, backend)
+    try:
+        await configure_one_key(core)
+        cases = [
+            ("唱一首开心的歌", {"kind": "no_sing"}),
+            ("唱首歌吧", {"kind": "clarify", "song_name": None}),
+            ("唱一首歌", {"kind": "no_sing"}),
+            ("随便来首歌吧", {"kind": "no_sing"}),
+            ("你会唱什么歌呀", {"kind": "no_sing"}),
+            ("唱一首不存在的歌", {"kind": "no_match"}),
+            ("唱一首测试小星星，算了不唱了", {"kind": "no_sing"}),
+            ("唱一首测试小星星，不过先陪我聊聊", {"kind": "no_sing"}),
+            ("唱一首测试小星星\n再陪我聊会儿天", {"kind": "no_sing"}),
+            ("/唱 测试小星星，算了不唱了", {"kind": "no_sing"}),
+        ]
+        for text, response in cases:
+            before = len(_function_requests(backend))
+            backend.function_responses.append(json.dumps(response, ensure_ascii=False))
+            plan = await core.singing.prepare(text)
+            assert len(_function_requests(backend)) == before + 1, text
+            assert plan is not None, text
+            assert plan.kind == response["kind"], (text, plan)
+            assert plan.segment is None, text
+        assert core.chat_db.query("SELECT * FROM messages WHERE kind='sing'") == []
+        assert not backend.get_requests
+    finally:
+        await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_prepare_model_sing_selection_strictly_validated_against_catalog(paths, backend) -> None:
+    _write_pack(paths.resources)
+    core = make_core(paths, backend)
+    try:
+        await configure_one_key(core)
+        invalid = [
+            {"kind": "sing", "song_id": "ghost", "segment_id": "seg01"},
+            {"kind": "sing", "song_id": "s_star", "segment_id": "missing"},
+            {"kind": "sing", "song_id": "s_star", "segment_id": None},
+            {"kind": "sing", "song_id": "只有资料的歌", "segment_id": "seg01"},
+            "```json\n{\"kind\":\"sing\",\"song_id\":\"s_star\",\"segment_id\":\"missing\"}\n```",
+        ]
+        for response in invalid:
+            backend.function_responses.append(response if isinstance(response, str) else json.dumps(response, ensure_ascii=False))
+            plan = await core.singing.prepare("唱首歌吧")
+            assert plan is not None and plan.kind == "no_match" and plan.segment is None, (response, plan)
+            assert "不能" in plan.context and "不承诺" in plan.context
+        # 合法选择 + 代码围栏包装仍通过严格校验
+        backend.function_responses.append(
+            "```json\n" + json.dumps({"kind": "sing", "song_id": "s_star", "segment_id": "seg01"}, ensure_ascii=False) + "\n```"
+        )
+        plan = await core.singing.prepare("唱首歌吧")
+        assert plan is not None and plan.kind == "sing" and plan.segment is not None
+        assert plan.selection is not None
+        assert plan.selection.song_id == "s_star" and plan.selection.segment_id == "seg01"
+        # 音频文件缺失时即使曲库 JSON 命中也不能播放
+        (paths.resources / "song_pack" / "segments" / "s_star" / "seg01.wav").unlink()
+        broken = await core.singing.prepare("唱一首测试小星星")
+        assert broken is not None and broken.kind == "no_match" and broken.segment is None
+        assert "不能" in broken.context and "不承诺" in broken.context
+        assert not backend.get_requests
+    finally:
+        await core.shutdown()

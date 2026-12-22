@@ -12,8 +12,13 @@ from .prompts import PromptLibrary
 from .reply_text import SingingSegment
 from .settings import ModelConfigService
 from .storage.chat_db import ChatDB
+from .textutil import strip_code_fence
 
 log = logging.getLogger(__name__)
+
+_DIRECT_SING = re.compile(r"^[/／]唱\s*(.+)$")
+_NAMED_SING = re.compile(r"^(?:点歌|唱一首|唱首歌|唱)\s*[：: ]?\s*(.+)$")
+_MIXED_REQUEST = re.compile(r"[，,。！？？；;\n\r]|算了|不用|别唱|不要唱|不唱|取消|先聊|不过|然后|但是|还是别|再聊")
 
 
 @dataclass
@@ -171,18 +176,27 @@ class SingingService:
             lyrics_text="\n".join(line.text for line in lines),
         )
 
-    def _match_song(self, name: str) -> dict[str, Any] | None:
-        query = (name or "").strip().strip("《》")
+    def _match_song_exact(self, name: str) -> dict[str, Any] | None:
+        query = (name or "").strip().strip("《》").strip()
         if not query:
             return None
-        best: tuple[int, dict[str, Any]] | None = None
+        lowered = query.casefold()
         for song in self.songs():
             names = [str(song.get("song_id") or ""), str(song.get("title") or ""), *[str(a) for a in song.get("aliases") or []]]
-            for candidate in names:
-                if candidate and candidate.lower() in query.lower():
-                    if best is None or len(candidate) > best[0]:
-                        best = (len(candidate), song)
-        return best[1] if best else None
+            if any(candidate.strip().casefold() == lowered for candidate in names if candidate):
+                return song
+        return None
+
+    def _matches_knowledge_only(self, name: str) -> bool:
+        query = (name or "").strip().strip("《》").strip()
+        if not query:
+            return False
+        lowered = query.casefold()
+        for entry in self._load_knowledge():
+            names = [str(entry.get("name") or ""), *[str(a) for a in entry.get("aliases") or []]]
+            if any(candidate.strip().casefold() == lowered for candidate in names if candidate):
+                return True
+        return False
 
     def knowledge_context(self, text: str) -> str:
         """固定歌曲知识：命中歌名时提供简介/歌词摘录（不代表能唱）。"""
@@ -208,37 +222,32 @@ class SingingService:
         if not text:
             return None
         songs = self.songs()
-        explicit = re.match(r"^[/／]唱\s*(.+)$", text) or re.match(r"^(?:点歌|唱一首|唱首歌|唱)\s*[：: ]?\s*(.+)$", text)
-        if explicit:
-            name = explicit.group(1).strip()
-            song = self._match_song(name)
-            if song is None:
-                return SingingPlan(None, f"用户点了《{name}》，但固定曲库里没有可唱资源。请如实说明现在不能唱，不承诺学习、下载或以后补唱。", kind="no_match")
-            segment = self._pick_segment(song)
-            selection = self._build_selection(song, segment) if segment else None
-            if selection is None:
-                return SingingPlan(None, "这首歌曲库资源校验未通过，当前不能演唱，请如实说明。", kind="no_match")
-            return self._plan_for(selection)
+        direct = _DIRECT_SING.match(text)
+        named = _NAMED_SING.match(text)
+        if direct:
+            name = direct.group(1).strip()
+            song = self._match_song_exact(name)
+            if song is not None:
+                return self._explicit_plan(song)
+            if not _MIXED_REQUEST.search(name):
+                return self._no_match_plan(name)
+            # /唱 后带多意图或取消时交给功能模型，避免把整句当歌名直接拒绝/开唱
+        elif named:
+            name = named.group(1).strip()
+            song = self._match_song_exact(name)
+            if song is not None:
+                return self._explicit_plan(song)
+            # 只有明确点名的已知歌名（曲库外或仅有资料）可直接诚实拒绝；
+            # 其余自然说法交给功能模型判断意图，避免把“开心的歌”“吧”当歌名。
+            if not songs or self._matches_knowledge_only(name):
+                return self._no_match_plan(name)
         if "唱" not in text and "歌" not in text and "曲" not in text:
             return None
         if not songs:
             return SingingPlan(None, json.dumps({"kind": "no_sing", "capability_catalog": [], "note": "固定可唱曲库为空，不能演唱任何歌曲，也不要承诺学习或下载。"}, ensure_ascii=False), kind="no_sing")
         if not self.config.endpoint("function").ready:
             return None
-        catalog = []
-        for song in songs:
-            catalog.append(
-                {
-                    "song_id": song.get("song_id"),
-                    "title": song.get("title"),
-                    "aliases": song.get("aliases") or [],
-                    "emotion_tags": song.get("emotion_tags") or [],
-                    "segments": [
-                        {"segment_id": seg.get("segment_id"), "description": seg.get("description")}
-                        for seg in song.get("segments") or []
-                    ],
-                }
-            )
+        catalog = self._catalog_payload(songs)
         planning_context = json.dumps(
             {"user_input": text, "catalog": catalog, "recently_sung": self._recently_sung()},
             ensure_ascii=False,
@@ -248,11 +257,7 @@ class SingingService:
             answer = await self.client.chat(
                 "function", [{"role": "user", "content": prompt}], json_mode=True, temperature=0.2, max_tokens=300
             )
-            text_ans = (answer or "").strip()
-            if text_ans.startswith("```"):
-                text_ans = re.sub(r"^```[a-zA-Z]*\s*", "", text_ans)
-                text_ans = re.sub(r"\s*```$", "", text_ans)
-            data = json.loads(text_ans)
+            data = json.loads(strip_code_fence(answer))
         except Exception as exc:  # noqa: BLE001
             log.info("点歌判断失败：%s", type(exc).__name__)
             return None
@@ -260,13 +265,15 @@ class SingingService:
             return None
         kind = data["kind"]
         if kind == "sing":
-            song = next((s for s in songs if s.get("song_id") == data.get("song_id")), None)
+            song_id = data.get("song_id")
+            segment_id = data.get("segment_id")
+            song = next((s for s in songs if isinstance(song_id, str) and s.get("song_id") == song_id), None)
             if song is None:
-                return SingingPlan(None, "曲库里没有匹配的歌曲，请如实说明当前不能唱，不承诺学习或下载。", kind="no_match")
-            segment = self._pick_segment(song, data.get("segment_id"))
+                return SingingPlan(None, "曲库里没有匹配的歌曲，请如实说明当前不能唱，不承诺学习、下载或以后补唱。", kind="no_match")
+            segment = self._pick_segment(song, segment_id) if isinstance(segment_id, str) and segment_id else None
             selection = self._build_selection(song, segment) if segment else None
             if selection is None:
-                return SingingPlan(None, "所选唱段未通过核验，当前不能播放，请如实说明。", kind="no_match")
+                return SingingPlan(None, "所选唱段未通过核验，当前不能播放，请如实说明，不承诺学习、下载或以后补唱。", kind="no_match")
             return self._plan_for(selection)
         if kind == "clarify":
             name = data.get("song_name")
@@ -281,6 +288,36 @@ class SingingService:
                 kind="no_sing",
             )
         return None
+
+    def _catalog_payload(self, songs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "song_id": song.get("song_id"),
+                "title": song.get("title"),
+                "aliases": song.get("aliases") or [],
+                "emotion_tags": song.get("emotion_tags") or [],
+                "segments": [
+                    {"segment_id": seg.get("segment_id"), "description": seg.get("description")}
+                    for seg in song.get("segments") or []
+                ],
+            }
+            for song in songs
+        ]
+
+    def _explicit_plan(self, song: dict[str, Any]) -> SingingPlan:
+        segment = self._pick_segment(song)
+        selection = self._build_selection(song, segment) if segment else None
+        if selection is None:
+            return SingingPlan(None, "这首歌曲库资源校验未通过，当前不能演唱，请如实说明，不承诺学习、下载或以后补唱。", kind="no_match")
+        return self._plan_for(selection)
+
+    @staticmethod
+    def _no_match_plan(name: str) -> SingingPlan:
+        return SingingPlan(
+            None,
+            f"用户点了《{name}》，但固定曲库里没有可唱资源。请如实说明现在不能唱，不承诺学习、下载或以后补唱。",
+            kind="no_match",
+        )
 
     def _plan_for(self, selection: SingingSelection) -> SingingPlan:
         segment = SingingSegment(
