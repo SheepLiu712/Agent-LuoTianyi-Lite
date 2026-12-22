@@ -71,7 +71,7 @@ def test_junction_rejected_in_directory_archive(tmp_path) -> None:
     link = package / "media"
     result = subprocess.run(
         ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
-        capture_output=True, text=True, timeout=20,
+        capture_output=True, timeout=20,
     )
     if result.returncode != 0 or not link.exists():
         pytest.skip("当前环境无法创建 NTFS junction")
