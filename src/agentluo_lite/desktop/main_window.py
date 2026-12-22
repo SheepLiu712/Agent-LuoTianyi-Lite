@@ -1553,8 +1553,23 @@ class MainWindow(QMainWindow):
         self.call("backup", (path,), {}, done)
 
     # ================================================================== 窗口 / 托盘 / 退出
+    @property
+    def quit_on_close(self) -> bool:
+        return self.ui_state.value("quit_on_close", False, type=bool)
+
+    def set_quit_on_close(self, enabled: bool) -> None:
+        self.ui_state.setValue("quit_on_close", enabled)
+        self.ui_state.sync()
+        if self.ui_state.status() != QSettings.Status.NoError:
+            log.error("无法保存主窗口关闭方式：%s", self.ui_state.fileName())
+            raise OSError("无法保存主窗口关闭方式")
+
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._force_quit:
+            event.accept()
+            return
+        if self.quit_on_close:
+            self.request_quit()
             event.accept()
             return
         if self.tray is None:
@@ -1567,7 +1582,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "已驻留后台",
                 "窗口关闭后程序仍会驻留在系统托盘：新消息只提示、不自动出声；驻留期间主动发言、动态检查与日记任务仍可能调用模型并产生费用。\n"
-                "可在托盘图标菜单选择“返回主窗口”或“退出程序”。",
+                "可在托盘图标菜单返回或退出，也可在「设置 → 程序运行」中更改关闭主窗口时的操作。",
             )
             self._tray_hint_shown = True
             self.ui_state.setValue("tray_hint_shown", True)
