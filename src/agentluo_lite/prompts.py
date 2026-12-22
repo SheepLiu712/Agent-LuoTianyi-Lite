@@ -66,10 +66,6 @@ class MessagePromptTemplate:
             result.append({"role": role, "content": content})
         return result
 
-    def get_variables(self) -> list[str]:
-        return self.var_list.copy()
-
-
 class PromptLibrary:
     """加载 assets 下的提示词、人设与语气映射。"""
 
@@ -130,22 +126,10 @@ class PromptLibrary:
         except TemplateError as exc:
             raise PromptError(f"提示词 {name} 渲染失败: {exc}") from exc
 
-    def template_variables(self, name: str) -> list[str]:
-        env = Environment(undefined=StrictUndefined)
-        return sorted(meta.find_undeclared_variables(env.parse(self.template_text(name))))
-
     def reply_template(self, profile: str) -> MessagePromptTemplate:
         key = f"reply:{profile}"
         if key not in self._cache:
             data = self.prompt(profile)
             self._cache[key] = MessagePromptTemplate(profile, data.get("messages", []), str(data.get("version", "")))
         return self._cache[key]
-
-    def manifest(self) -> dict[str, Any]:
-        names = sorted(path.stem for path in self.prompts_dir.glob("*.json"))
-        return {
-            "character_name": self.character_name,
-            "tone_labels": sorted(self.tone_mapping.get("llm_tone_to_tts_tone", {}).keys()),
-            "prompts": names,
-        }
 

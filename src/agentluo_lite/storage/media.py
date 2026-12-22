@@ -3,7 +3,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
-import logging
 import os
 import uuid
 from pathlib import Path
@@ -14,8 +13,6 @@ from PIL import Image, ImageOps
 from ..paths import ProfilePaths
 from ..timeutil import now_iso
 from .chat_db import ChatDB
-
-log = logging.getLogger(__name__)
 
 IMAGE_FORMATS = {"PNG": ("image/png", "png"), "JPEG": ("image/jpeg", "jpg"), "WEBP": ("image/webp", "webp"), "GIF": ("image/gif", "gif"), "BMP": ("image/bmp", "bmp")}
 

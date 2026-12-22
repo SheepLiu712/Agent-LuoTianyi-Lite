@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 BEIJING = "Asia/Shanghai"
@@ -69,11 +69,4 @@ def local_date_of(value: str | datetime | None, tz: str | None = BEIJING) -> str
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=get_zone(tz))
     return parsed.astimezone(get_zone(tz)).date().isoformat()
-
-
-def day_bounds_utc(day: date, tz: str = BEIJING) -> tuple[datetime, datetime]:
-    zone = get_zone(tz)
-    start = datetime.combine(day, time.min, tzinfo=zone)
-    end = start + timedelta(days=1)
-    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
 

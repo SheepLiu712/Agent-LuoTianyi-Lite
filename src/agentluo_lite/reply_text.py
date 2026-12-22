@@ -9,12 +9,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .prompts import PromptLibrary, ReplyDraft
+from .prompts import ReplyDraft
 
 DEFAULT_LLM_TONE = "中性"
 DEFAULT_TTS_TONE = "normal"
 DEFAULT_EXPRESSION = "微笑脸"
-DEFAULT_FAILURE_RESPONSE = "[中性]抱歉，我刚刚没能组织好回复，请再说一次吧"
 
 TONE_MODIFIER_PREFIXES = (
     "真的", "真是", "实在", "简直", "非常", "十分", "特别", "格外", "极其", "超级",
@@ -124,12 +123,6 @@ class ToneMapper:
         expression = self.to_expr.get(resolved, self.to_expr.get(default_key, DEFAULT_EXPRESSION))
         tts_tone = self.to_tts.get(resolved, self.to_tts.get(default_key, DEFAULT_TTS_TONE))
         return expression, tts_tone
-
-    def expression_for(self, label: str) -> str:
-        return self.map(label)[0]
-
-    def tts_tone_for(self, label: str) -> str:
-        return self.map(label)[1]
 
 
 def make_draft(tone: str, content: str, tone_mapper: ToneMapper) -> ReplyDraft | None:
@@ -331,41 +324,3 @@ class StreamingReplyParser:
         if not self._started:
             raise ValueError("回复缺少情绪标识符")
         return (*tail, *self._flush_text(), *self._singing.drain())
-
-
-def parse_full_reply(text: str, tone_mapper: ToneMapper, *, segment: SingingSegment | None = None) -> tuple[ReplyDraft, ...]:
-    """解析一段完整回复（非流式）：与流式共用同一协议，末尾补换行触发控制行。"""
-    parser = StreamingReplyParser(tone_mapper, segment=segment)
-    drafts = list(parser.feed(text + "\n"))
-    drafts.extend(parser.finish())
-    return tuple(d for d in drafts if isinstance(d, ReplyDraft))
-
-
-def render_reply_messages(
-    library: PromptLibrary,
-    *,
-    profile: str,
-    user_persona: str,
-    preference_context: str,
-    extra_knowledge: str,
-    conversation_history: str,
-    reply_topic: str,
-    current_time: str,
-    address_instruction: str,
-    proactive: bool = False,
-    singing_context: str = "",
-    singing_required: bool = False,
-) -> list[dict[str, str]]:
-    template = library.reply_template(profile)
-    return template.render(
-        user_persona=user_persona or "（暂无画像）",
-        preference_context=preference_context,
-        extra_knowledge=extra_knowledge or "无",
-        conversation_history=conversation_history or "（无）",
-        reply_topic=reply_topic,
-        current_time=current_time,
-        address_instruction=address_instruction,
-        proactive=proactive,
-        singing_context=singing_context,
-        singing_required=singing_required,
-    )
