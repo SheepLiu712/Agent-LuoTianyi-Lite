@@ -1,18 +1,15 @@
 from __future__ import annotations
 
 import json
-import logging
+import os
 import sqlite3
-import threading
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from ..timeutil import now_iso
-
-log = logging.getLogger(__name__)
-SCHEMA_VERSION = 1
+from .sqlite_store import SQLiteStore
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -143,6 +140,7 @@ CREATE TABLE IF NOT EXISTS call_records (
     ended_at TEXT,
     duration_ms INTEGER NOT NULL DEFAULT 0,
     summary TEXT NOT NULL DEFAULT '',
+    result TEXT NOT NULL DEFAULT '',
     read_only INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
@@ -159,78 +157,77 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
-class ChatDB:
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._depth = 0
-        self._closed = False
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.execute("PRAGMA foreign_keys=ON")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-            self._conn.executescript(SCHEMA)
-            row = self._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            current = int(row["value"]) if row else 0
-            if current > SCHEMA_VERSION:
-                raise RuntimeError(f"聊天数据库版本 {current} 高于程序支持的 {SCHEMA_VERSION}")
-            if current < SCHEMA_VERSION:
-                self._conn.execute(
-                    "INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (str(SCHEMA_VERSION),),
-                )
-            ts = now_iso()
-            self._conn.execute("INSERT OR IGNORE INTO context_state(id, updated_at) VALUES(1, ?)", (ts,))
-            self._conn.execute("INSERT OR IGNORE INTO user_profile(id, updated_at) VALUES(1, ?)", (ts,))
-            self._conn.execute("INSERT OR IGNORE INTO dynamic_read_state(id) VALUES(1)")
-            self._conn.execute("INSERT OR IGNORE INTO proactive_state(id, updated_at) VALUES(1, ?)", (ts,))
-            self._conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('import_available','1')")
+class ChatDB(SQLiteStore):
+    SCHEMA = SCHEMA
+    SCHEMA_VERSION = SCHEMA_VERSION
+    LABEL = "聊天"
+    CALL_RECORDS_V1_COLUMNS = frozenset(
+        {"id", "started_at", "ended_at", "duration_ms", "summary", "read_only", "created_at"}
+    )
+    CALL_RECORDS_V2_COLUMNS = CALL_RECORDS_V1_COLUMNS | {"result"}
 
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        with self._lock:
-            if self._depth > 0:
-                self._depth += 1
-                try:
-                    yield
-                finally:
-                    self._depth -= 1
-                return
-            self._conn.execute("BEGIN IMMEDIATE")
-            self._depth = 1
+    def _preflight_schema(self, current: int) -> None:
+        if current == 1:
+            columns = self._table_columns("call_records")
+            if not self.CALL_RECORDS_V1_COLUMNS <= columns or "result" in columns:
+                raise RuntimeError("聊天数据库结构不符合 v1 迁移前提")
+        elif current == 2:
+            columns = self._table_columns("call_records")
+            if not self.CALL_RECORDS_V2_COLUMNS <= columns:
+                raise RuntimeError("聊天数据库 v2 结构缺少必要列")
+        elif current == 0 and "call_records" in self._existing_tables():
+            columns = self._table_columns("call_records")
+            if "result" not in columns:
+                raise RuntimeError("聊天数据库缺少版本信息且为旧结构，拒绝静默重置")
+            if not self.CALL_RECORDS_V2_COLUMNS <= columns:
+                raise RuntimeError("聊天数据库缺少版本信息且结构不完整，拒绝静默重置")
+
+    def _before_schema_mutation(self, current: int) -> None:
+        if current == 1:
+            self._backup_before_migration(1)
+
+    def _migrate_schema(self, current: int) -> None:
+        if current == 0:
+            self._write_schema_version(self.SCHEMA_VERSION)
+            return
+        if current == 1:
+            self._migrate_v1_to_v2()
+            return
+        raise RuntimeError(f"聊天数据库版本 {current} 不支持迁移到 {self.SCHEMA_VERSION}")
+
+    def _backup_before_migration(self, current: int) -> Path:
+        target = self.path.with_name(f"{self.path.name}.v{current}.bak")
+        temp = target.with_name(target.name + ".tmp")
+        try:
+            if temp.exists():
+                temp.unlink()
+            dest = sqlite3.connect(str(temp))
             try:
-                yield
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
-                self._conn.execute("COMMIT")
+                self._conn.backup(dest)
             finally:
-                self._depth = 0
+                dest.close()
+            os.replace(temp, target)
+            return target
+        except BaseException:
+            try:
+                if temp.exists():
+                    temp.unlink()
+            except OSError:
+                pass
+            raise
 
-    def execute(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Cursor:
-        with self._lock:
-            return self._conn.execute(sql, params)
+    def _migrate_v1_to_v2(self) -> None:
+        with self.transaction():
+            self._conn.execute("ALTER TABLE call_records ADD COLUMN result TEXT NOT NULL DEFAULT ''")
+            self._write_schema_version(2)
 
-    def query(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[dict[str, Any]]:
-        with self._lock:
-            return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
-
-    def query_one(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(sql, params).fetchone()
-        return dict(row) if row is not None else None
-
-    def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] = (), default: Any = None) -> Any:
-        with self._lock:
-            row = self._conn.execute(sql, params).fetchone()
-        if row is None or row[0] is None:
-            return default
-        return row[0]
+    def _initialize(self) -> None:
+        ts = now_iso()
+        self._conn.execute("INSERT OR IGNORE INTO context_state(id, updated_at) VALUES(1, ?)", (ts,))
+        self._conn.execute("INSERT OR IGNORE INTO user_profile(id, updated_at) VALUES(1, ?)", (ts,))
+        self._conn.execute("INSERT OR IGNORE INTO dynamic_read_state(id) VALUES(1)")
+        self._conn.execute("INSERT OR IGNORE INTO proactive_state(id, updated_at) VALUES(1, ?)", (ts,))
+        self._conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('import_available','1')")
 
     def insert(self, table: str, values: dict[str, Any]) -> None:
         keys = list(values)
@@ -243,28 +240,7 @@ class ChatDB:
         assignments = ", ".join(f"{key}=?" for key in values)
         return self.execute(f"UPDATE {table} SET {assignments} WHERE {where}", [*values.values(), *params]).rowcount
 
-    def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            try:
-                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error:
-                pass
-            self._conn.close()
-
     # ---------- meta / flags ----------
-    def get_meta(self, key: str, default: str = "") -> str:
-        row = self.query_one("SELECT value FROM meta WHERE key=?", (key,))
-        return str(row["value"]) if row else default
-
-    def set_meta(self, key: str, value: str) -> None:
-        self.execute(
-            "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, str(value)),
-        )
-
     def import_available(self) -> bool:
         return self.get_meta("import_available", "1") == "1"
 
@@ -314,17 +290,6 @@ class ChatDB:
     def messages_for_round(self, round_id: str) -> list[dict[str, Any]]:
         return self.query("SELECT * FROM messages WHERE round_id=? ORDER BY seq", (round_id,))
 
-    def count_formal_messages(self, start_iso: str, end_iso: str, *, role: str | None = None) -> int:
-        sql = (
-            "SELECT COUNT(*) FROM messages WHERE read_only=0 AND history_only=0 AND status='displayed' "
-            "AND created_at >= ? AND created_at < ?"
-        )
-        params: list[Any] = [start_iso, end_iso]
-        if role:
-            sql += " AND role=?"
-            params.append(role)
-        return int(self.scalar(sql, params, default=0))
-
     # ---------- rounds ----------
     def create_round(self, round_id: str, meta: dict[str, Any] | None = None) -> None:
         self.execute(
@@ -337,9 +302,6 @@ class ChatDB:
             "UPDATE rounds SET status=?, finalized_at=? WHERE id=?",
             (status, now_iso(), round_id),
         )
-
-    def get_round(self, round_id: str) -> dict[str, Any] | None:
-        return self.query_one("SELECT * FROM rounds WHERE id=?", (round_id,))
 
     # ---------- context / profile ----------
     def get_context(self) -> dict[str, Any]:
@@ -361,6 +323,18 @@ class ChatDB:
             "SELECT COUNT(*) FROM media",
         )
         return any(int(self.scalar(sql, default=0)) > 0 for sql in checks)
+
+    def call_records_page(self, *, offset: int = 0, limit: int = 100) -> dict[str, Any]:
+        """只读通话记录分页：按开始时间与 id 倒序稳定排列。"""
+        offset = max(0, int(offset))
+        limit = max(1, min(int(limit), 500))
+        total = int(self.scalar("SELECT COUNT(*) FROM call_records", default=0))
+        records = self.query(
+            "SELECT id, started_at, ended_at, duration_ms, summary, result, read_only, created_at "
+            "FROM call_records ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
+        return {"records": records, "has_more": offset + len(records) < total, "total": total}
 
     # ---------- kv ----------
     def get_kv(self, key: str, default: str = "") -> str:

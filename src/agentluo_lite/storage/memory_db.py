@@ -2,15 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
-import threading
 import uuid
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
-from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from ..timeutil import now_iso
+from .sqlite_store import SQLiteStore
 
 MEMORY_SCHEMA_VERSION = 1
 
@@ -53,93 +50,10 @@ class MemoryConflictError(RuntimeError):
     pass
 
 
-class MemoryDB:
-    def __init__(self, path: Path) -> None:
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-        self._depth = 0
-        self._closed = False
-        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
-        self._conn.row_factory = sqlite3.Row
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.execute("PRAGMA foreign_keys=ON")
-            self._conn.execute("PRAGMA busy_timeout=5000")
-            self._conn.executescript(SCHEMA)
-            row = self._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-            current = int(row["value"]) if row else 0
-            if current > MEMORY_SCHEMA_VERSION:
-                raise RuntimeError(f"记忆数据库版本 {current} 高于程序支持的 {MEMORY_SCHEMA_VERSION}")
-            if current < MEMORY_SCHEMA_VERSION:
-                self._conn.execute(
-                    "INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (str(MEMORY_SCHEMA_VERSION),),
-                )
-
-    @contextmanager
-    def transaction(self) -> Iterator[None]:
-        with self._lock:
-            if self._depth > 0:
-                self._depth += 1
-                try:
-                    yield
-                finally:
-                    self._depth -= 1
-                return
-            self._conn.execute("BEGIN IMMEDIATE")
-            self._depth = 1
-            try:
-                yield
-            except BaseException:
-                self._conn.execute("ROLLBACK")
-                raise
-            else:
-                self._conn.execute("COMMIT")
-            finally:
-                self._depth = 0
-
-    def execute(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> sqlite3.Cursor:
-        with self._lock:
-            return self._conn.execute(sql, params)
-
-    def query(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> list[dict[str, Any]]:
-        with self._lock:
-            return [dict(row) for row in self._conn.execute(sql, params).fetchall()]
-
-    def query_one(self, sql: str, params: Sequence[Any] | dict[str, Any] = ()) -> dict[str, Any] | None:
-        with self._lock:
-            row = self._conn.execute(sql, params).fetchone()
-        return dict(row) if row is not None else None
-
-    def scalar(self, sql: str, params: Sequence[Any] | dict[str, Any] = (), default: Any = None) -> Any:
-        with self._lock:
-            row = self._conn.execute(sql, params).fetchone()
-        if row is None or row[0] is None:
-            return default
-        return row[0]
-
-    def close(self) -> None:
-        with self._lock:
-            if self._closed:
-                return
-            self._closed = True
-            try:
-                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            except sqlite3.Error:
-                pass
-            self._conn.close()
-
-    def get_meta(self, key: str, default: str = "") -> str:
-        row = self.query_one("SELECT value FROM meta WHERE key=?", (key,))
-        return str(row["value"]) if row else default
-
-    def set_meta(self, key: str, value: str) -> None:
-        self.execute(
-            "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (key, str(value)),
-        )
+class MemoryDB(SQLiteStore):
+    SCHEMA = SCHEMA
+    SCHEMA_VERSION = MEMORY_SCHEMA_VERSION
+    LABEL = "记忆"
 
     # ---------- items ----------
     def write_item(self, item: dict[str, Any], chunks: list[str], tokenizer) -> tuple[str, bool]:
@@ -196,11 +110,6 @@ class MemoryDB:
 
     def get_item(self, item_id: str) -> dict[str, Any] | None:
         return self.query_one("SELECT * FROM memory_items WHERE id=?", (item_id,))
-
-    def get_by_source(self, source_type: str, source_id: str) -> dict[str, Any] | None:
-        return self.query_one(
-            "SELECT * FROM memory_items WHERE source_type=? AND source_id=?", (source_type, source_id)
-        )
 
     def delete_item(self, item_id: str) -> bool:
         return self.execute("DELETE FROM memory_items WHERE id=?", (item_id,)).rowcount > 0

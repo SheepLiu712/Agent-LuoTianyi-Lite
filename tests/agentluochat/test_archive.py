@@ -189,7 +189,7 @@ async def test_upstream_preview_import_and_no_models_called(paths, backend, tmp_
         # 通话记录只读可查概要；不创建任何实时通话入口
         calls = core.chat_db.query("SELECT * FROM call_records")
         assert len(calls) == 1 and calls[0]["id"] == "call-1" and calls[0]["summary"] == "测试通话概要"
-        assert calls[0]["duration_ms"] == 1500 and calls[0]["read_only"] == 1
+        assert calls[0]["duration_ms"] == 1500 and calls[0]["read_only"] == 1 and calls[0]["result"] == "connected"
 
         # 记忆正本恢复；不调用向量化
         items = {m["content"]: m for m in core.memory.list_items()}
