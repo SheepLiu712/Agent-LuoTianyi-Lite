@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .events import EventBus
+from .lifecycle import run_settled
 from .maintenance import MaintenanceService
 from .memory import MemoryService
 from .model_client import ModelClient, ModelError, ModelNotReady
@@ -22,6 +23,7 @@ from .settings import ModelConfigService, build_preference_context
 from .singing import SingingSelection, SingingService
 from .storage.chat_db import ChatDB
 from .storage.media import MediaError, MediaStore
+from .textutil import row_meta
 from .timeutil import beijing_now, local_iso, now_iso
 from .touch import TouchService
 
@@ -44,7 +46,6 @@ class ActiveRound:
     generation_task: asyncio.Task | None = None
     delivery_task: asyncio.Task | None = None
     first_delivered: bool = False
-    interrupted: bool = False
     cancelled: bool = False
     sound_stopped: bool = False
     generation_error: str | None = None
@@ -54,9 +55,8 @@ class ActiveRound:
     synth_task: asyncio.Task | None = None
     play_future: asyncio.Future | None = None
     current_play_id: str | None = None
-    current_message_id: str | None = None
     finished: bool = False
-    final_status: str = "completed"
+    settlement_task: asyncio.Task | None = None
 
 
 class ChatService:
@@ -100,6 +100,12 @@ class ChatService:
         self._wake = asyncio.Event()
         self._driver_task: asyncio.Task | None = None
         self._maintenance_tasks: set[asyncio.Task] = set()
+        self._finalizer_tasks: set[asyncio.Task] = set()
+        self._retired_tasks: set[asyncio.Task] = set()
+        self._cancelled_tasks: set[asyncio.Task] = set()
+        self._admission_lock = asyncio.Lock()
+        self._shutdown_task: asyncio.Task | None = None
+        self._shutdown_complete = False
         self._pending: list[dict[str, Any]] = []
         self._image_tasks: dict[str, asyncio.Task] = {}
         self._current: ActiveRound | None = None
@@ -110,13 +116,10 @@ class ChatService:
         self._picker_opened_at: float | None = None
         self._tray = False
         self._exiting = False
-        self._state = "idle"
         # proactive
         self._proactive_opportunity = False
         self._proactive_idle_since: float | None = None
-        self._proactive_generation_running = False
         self._started = False
-        self._wakeup_pending = False
 
     def _load_expression_map(self) -> dict[str, str]:
         path = self.prompts.assets_dir / "live2d" / "interface_config.json"
@@ -133,42 +136,188 @@ class ChatService:
         self._started = True
         self._driver_task = asyncio.create_task(self._driver(), name="chat-driver")
 
-    async def shutdown(self) -> None:
+    def _cancel_once(self, task: asyncio.Task | None) -> None:
+        """同一 owned 任务只发起一次取消，避免多次取消打断其 finally 清理。"""
+        if task is None or task.done() or task in self._cancelled_tasks:
+            return
+        self._cancelled_tasks.add(task)
+        task.add_done_callback(self._cancelled_tasks.discard)
+        task.cancel()
+
+    async def _cancel_and_await(self, tasks: list[asyncio.Task | None]) -> None:
+        """取消（若尚未取消）并等待本服务拥有的任务；跳过当前任务避免自等待。"""
+        current = asyncio.current_task()
+        owned = [task for task in tasks if task is not None and task is not current and not task.done()]
+        for task in owned:
+            self._cancel_once(task)
+        if owned:
+            await asyncio.gather(*owned, return_exceptions=True)
+
+    @staticmethod
+    async def _wait_task(task: asyncio.Task, *, propagate_error: bool = False) -> None:
+        """等待任务真正结束；外部取消不取消该任务，结算后再抛出。"""
+        interrupted = False
+        failure: BaseException | None = None
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if task.done():
+                    break
+                interrupted = True
+            except BaseException as exc:  # noqa: BLE001
+                failure = exc
+                if task.done():
+                    break
+        if task.done() and not task.cancelled():
+            try:
+                exc = task.exception()
+            except BaseException as err:  # noqa: BLE001
+                exc = err
+            if exc is not None:
+                failure = exc
+        if interrupted:
+            raise asyncio.CancelledError
+        if propagate_error and failure is not None:
+            raise failure
+
+    def _is_owned_task(self, task: asyncio.Task | None) -> bool:
+        if task is None:
+            return False
+        if task is self._driver_task:
+            return True
+        if task in self._finalizer_tasks or task in self._retired_tasks or task in self._maintenance_tasks:
+            return True
+        if task in self._image_tasks.values():
+            return True
+        rt = self._current
+        return rt is not None and task in {
+            rt.generation_task,
+            rt.delivery_task,
+            rt.synth_task,
+            rt.settlement_task,
+        }
+
+    def begin_shutdown(self) -> None:
+        """同步静默：立即阻断新请求/交付/生成，只取消远端任务，不取消本地收尾写入。"""
         if self._exiting:
             return
         self._exiting = True
         self._wake.set()
         for task in list(self._maintenance_tasks):
-            task.cancel()
-        if self._current is not None:
-            rt = self._current
+            self._cancel_once(task)
+        for task in list(self._image_tasks.values()):
+            self._cancel_once(task)
+        rt = self._current
+        if rt is not None:
             rt.cancelled = True
             self._stop_sound(rt)
-            for task in (rt.generation_task, rt.delivery_task, rt.synth_task):
-                if task is not None and not task.done():
-                    task.cancel()
-            # 不等待生成任务（可能卡在网络）；给本地收尾一点时间
-            try:
-                if rt.delivery_task is not None:
-                    await asyncio.wait_for(asyncio.shield(rt.delivery_task), timeout=1.5)
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-            await self._finalize_exit_round(rt)
-            self._current = None
-        # 待处理但未消费的用户消息：标记未答复
-        for item in list(self._pending):
-            self._mark_unanswered(item["id"])
-        self._pending.clear()
-        for task in list(self._image_tasks.values()):
-            task.cancel()
-        self._image_tasks.clear()
-        if self._driver_task is not None:
-            self._driver_task.cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(self._driver_task), timeout=2.0)
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                pass
-        self._driver_task = None
+            for task in (rt.generation_task, rt.synth_task, rt.delivery_task):
+                self._cancel_once(task)
+                # 结算收尾可能先清空 _current；这些已取消的远端任务仍归 shutdown 等待
+                self._track_retired_task(task)
+
+    def has_unfinished_work(self) -> bool:
+        """当前轮次、待处理输入、图片理解、本地收尾写入或退役任务尚未结算。"""
+        if self._current is not None or self._pending:
+            return True
+        if any(not task.done() for task in self._image_tasks.values()):
+            return True
+        if any(not task.done() for task in self._finalizer_tasks):
+            return True
+        return any(not task.done() for task in self._retired_tasks)
+
+    async def settle_background_writes(self) -> None:
+        """只等待本地收尾写入完成，不等待仍活动的生成或播放。"""
+        current = asyncio.current_task()
+        interrupted = False
+        while True:
+            pending = [task for task in self._finalizer_tasks if task is not current and not task.done()]
+            if not pending:
+                break
+            for task in pending:
+                try:
+                    await self._wait_task(task)
+                except asyncio.CancelledError:
+                    interrupted = True
+        if interrupted:
+            raise asyncio.CancelledError
+
+    def _schedule_settlement(self, rt: ActiveRound, *, cancelled: bool) -> asyncio.Task | None:
+        if rt.settlement_task is not None:
+            return rt.settlement_task
+        if rt.finished:
+            return None
+        coro = self._finalize_cancelled(rt) if cancelled else self._finalize_round(rt)
+        task = asyncio.create_task(coro, name=f"chat-settle-{rt.round_id[:8]}")
+        rt.settlement_task = task
+        self._finalizer_tasks.add(task)
+
+        def _done(finished: asyncio.Task) -> None:
+            self._finalizer_tasks.discard(finished)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(_done)
+        return task
+
+    def _track_retired_task(self, task: asyncio.Task | None) -> None:
+        if task is None or task.done() or task in self._retired_tasks:
+            return
+        self._retired_tasks.add(task)
+
+        def _done(finished: asyncio.Task) -> None:
+            self._retired_tasks.discard(finished)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(_done)
+
+    async def _shutdown_impl(self) -> None:
+        try:
+            self.begin_shutdown()
+            await self._cancel_and_await(list(self._maintenance_tasks))
+            rt = self._current
+            if rt is not None:
+                # 只取消生成/播放任务；已开始的本地收尾由独立任务完整执行。
+                await self._cancel_and_await([rt.generation_task, rt.delivery_task, rt.synth_task])
+                settlement = rt.settlement_task
+                if settlement is None and not rt.finished:
+                    await self._finalize_exit_round(rt)
+                elif settlement is not None:
+                    await self._wait_task(settlement)
+                if self._current is rt and rt.finished:
+                    self._current = None
+            # 待处理但未消费的用户消息：标记未答复
+            for item in list(self._pending):
+                self._mark_unanswered(item["id"])
+            self._pending.clear()
+            await self._cancel_and_await(list(self._image_tasks.values()))
+            self._image_tasks.clear()
+            driver = self._driver_task
+            await self._cancel_and_await([driver])
+            self._driver_task = None
+            for task in list(self._retired_tasks):
+                await self._wait_task(task)
+            await self.settle_background_writes()
+        finally:
+            self._shutdown_complete = True
+
+    async def shutdown(self) -> None:
+        current = asyncio.current_task()
+        if current is self._shutdown_task:
+            return
+        if current is not None and self._is_owned_task(current):
+            self.begin_shutdown()
+            return
+        if self._shutdown_complete:
+            return
+        task = self._shutdown_task
+        if task is None:
+            self.begin_shutdown()
+            task = asyncio.create_task(self._shutdown_impl(), name="chat-shutdown")
+            self._shutdown_task = task
+        await self._wait_task(task, propagate_error=True)
 
     # ------------------------------------------------------------------ 对外命令
     async def send_text(self, text: str) -> dict[str, Any]:
@@ -179,14 +328,17 @@ class ChatService:
             raise ValueError("消息内容不能为空")
         if len(content) > 8000:
             raise ValueError("消息过长")
-        message_id = str(uuid.uuid4())
-        ts = now_iso()
-        row = self.db.add_message(
-            id=message_id, role="user", kind="text", content=content, model_content=content,
-            status="displayed", created_at=ts,
-        )
-        await self._accept_input(row)
-        return {"message_id": message_id, "seq": row["seq"]}
+        async with self._admission_lock:
+            if self._exiting:
+                raise RuntimeError("程序正在退出")
+            message_id = str(uuid.uuid4())
+            ts = now_iso()
+            row = self.db.add_message(
+                id=message_id, role="user", kind="text", content=content, model_content=content,
+                status="displayed", created_at=ts,
+            )
+            await self._accept_input(row)
+            return {"message_id": message_id, "seq": row["seq"]}
 
     async def send_image(self, path: str, original_name: str | None = None) -> dict[str, Any]:
         if self._exiting:
@@ -194,22 +346,42 @@ class ChatService:
         source = Path(path)
         if not source.is_file():
             raise MediaError("选择的图片文件不存在")
-        data = await asyncio.to_thread(source.read_bytes)
-        if self._pause_guard():
-            raise RuntimeError("正在备份或恢复档案，请稍候再试")
-        record = await asyncio.to_thread(self.media.save_image_original, data, original_name or source.name)
-        if self._pause_guard():
-            self.media.delete(record["id"])
-            raise RuntimeError("正在备份或恢复档案，请稍候再试")
-        message_id = str(uuid.uuid4())
-        ts = now_iso()
-        row = self.db.add_message(
-            id=message_id, role="user", kind="image", content="[图片]", model_content="",
-            media_id=record["id"], status="displayed", created_at=ts,
-            meta_json=json.dumps({"image_status": "pending"}, ensure_ascii=False),
-        )
-        await self._accept_input(row, start_image=True)
-        return {"message_id": message_id, "seq": row["seq"], "media_id": record["id"]}
+        media = self.media
+        display_name = original_name or source.name
+        async with self._admission_lock:
+            if self._exiting:
+                raise RuntimeError("程序正在退出")
+            data = await run_settled(source.read_bytes)
+            if self._exiting:
+                raise RuntimeError("程序正在退出")
+            if self._pause_guard():
+                raise RuntimeError("正在备份或恢复档案，请稍候再试")
+            record = await run_settled(
+                media.save_image_original,
+                data,
+                display_name,
+                on_cancel_result=lambda saved: media.delete(saved["id"]),
+            )
+            record_id = str(record["id"])
+            accepted = False
+            try:
+                if self._exiting:
+                    raise RuntimeError("程序正在退出")
+                if self._pause_guard():
+                    raise RuntimeError("正在备份或恢复档案，请稍候再试")
+                message_id = str(uuid.uuid4())
+                ts = now_iso()
+                row = self.db.add_message(
+                    id=message_id, role="user", kind="image", content="[图片]", model_content="",
+                    media_id=record_id, status="displayed", created_at=ts,
+                    meta_json=json.dumps({"image_status": "pending"}, ensure_ascii=False),
+                )
+                accepted = True
+                await self._accept_input(row, start_image=True)
+                return {"message_id": message_id, "seq": row["seq"], "media_id": record_id}
+            finally:
+                if not accepted:
+                    media.delete(record_id)
 
     async def _accept_input(self, row: dict[str, Any], *, start_image: bool = False) -> None:
         now = self._clock()
@@ -224,32 +396,43 @@ class ChatService:
             task = asyncio.create_task(self._describe_image(row["id"], str(row["media_id"])))
             self._image_tasks[row["id"]] = task
             task.add_done_callback(lambda _t, mid=row["id"]: self._image_task_done(mid))
-        await self._emit("message.accepted", message=self.message_view(row))
-        if self._current is not None and not self._current.first_delivered:
-            self._interrupt_pre_delivery(self._current)
-        self._wake.set()
+        try:
+            await self._emit("message.accepted", message=self.message_view(row))
+        finally:
+            if self._current is not None and not self._current.first_delivered:
+                self._interrupt_pre_delivery(self._current)
+            self._wake.set()
 
     def _image_task_done(self, message_id: str) -> None:
         self._image_tasks.pop(message_id, None)
         self._wake.set()
 
     async def _describe_image(self, message_id: str, media_id: str) -> None:
-        row = self.db.get_message(message_id)
-        if row is None:
+        if self._exiting:
             return
+        row = self.db.get_message(message_id)
+        if row is None or self._exiting:
+            return
+        media = self.media
         if not self.config.endpoint("image").ready:
             self._set_image_result(message_id, None, "未配置图片理解模型")
             return
         try:
-            data_url = await asyncio.to_thread(self.media.image_data_url_for_model, media_id)
+            data_url = await run_settled(media.image_data_url_for_model, media_id)
+            if self._exiting:
+                return
             prompt = self.prompts.template_text("vision_interaction_prompt")
             description = (await self.client.describe_image(prompt, data_url, timeout=120.0)).strip()
+            if self._exiting:
+                return
             if not description:
                 raise ModelError("图片理解返回空内容")
             self._set_image_result(message_id, description[:4000], None)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            if self._exiting:
+                return
             log.info("图片理解失败：%s", type(exc).__name__)
             self._set_image_result(message_id, None, "图片理解失败")
 
@@ -257,10 +440,7 @@ class ChatService:
         row = self.db.get_message(message_id)
         if row is None:
             return
-        try:
-            meta = json.loads(row.get("meta_json") or "{}")
-        except ValueError:
-            meta = {}
+        meta = dict(row_meta(row))
         meta["image_status"] = "described" if description else "failed"
         if description:
             meta["image_description"] = description
@@ -315,7 +495,6 @@ class ChatService:
         audio_busy = self._current is not None and self._current.current_play_id is not None
         if not self._tray and not audio_busy and not self._exiting and reaction.get("audio_path"):
             play_id = str(uuid.uuid4())
-            self._touch_play_id = play_id
             await self._emit(
                 "play", play_id=play_id, message_id=None, kind="touch", audio_path=reaction["audio_path"],
                 duration_ms=0, lines=[], expression=reaction["expression"],
@@ -330,12 +509,7 @@ class ChatService:
 
     # ------------------------------------------------------------------ 视图
     def message_view(self, row: dict[str, Any]) -> dict[str, Any]:
-        try:
-            meta = json.loads(row.get("meta_json") or "{}")
-            if not isinstance(meta, dict):
-                meta = {}
-        except ValueError:
-            meta = {}
+        meta = row_meta(row)
         media = self.media.view(row["media_id"]) if row.get("media_id") else None
         return {
             "id": row["id"],
@@ -385,9 +559,6 @@ class ChatService:
         deadline = self._deadline()
         if deadline is not None:
             timeouts.append(max(0.0, deadline - now))
-        if self._current is not None and not self._current.first_delivered:
-            # 等待当前生成/交付任务自行完成（它们会唤醒）
-            pass
         if self._can_proactive():
             if self._proactive_idle_since is not None:
                 elapsed = now - self._proactive_idle_since
@@ -409,7 +580,6 @@ class ChatService:
             and self._current is None
             and not self._pending
             and self._proactive_opportunity
-            and not self._proactive_generation_running
             and self.config.proactive_enabled()
         )
 
@@ -474,7 +644,7 @@ class ChatService:
                 if item["kind"] == "text" and str(item.get("content") or "").strip():
                     valid = True
                 elif item["kind"] == "image":
-                    meta = _meta(item)
+                    meta = row_meta(item)
                     if meta.get("image_status") == "described":
                         valid = True
             if not valid:
@@ -492,7 +662,6 @@ class ChatService:
                 item["round_id"] = round_id
         rt = ActiveRound(round_id=round_id, inputs=inputs, proactive=proactive)
         self._current = rt
-        self._state = "thinking"
         self._emit_nowait("chat.state", state="thinking", round_id=round_id)
         rt.generation_task = asyncio.create_task(self._generate_round(rt), name=f"chat-gen-{round_id[:8]}")
         rt.delivery_task = asyncio.create_task(self._deliver_round(rt), name=f"chat-deliver-{round_id[:8]}")
@@ -503,11 +672,9 @@ class ChatService:
         if rt.first_delivered or rt.cancelled or rt.finished:
             return
         rt.cancelled = True
-        rt.interrupted = True
-        rt.final_status = "cancelled"
         for task in (rt.generation_task, rt.delivery_task, rt.synth_task):
-            if task is not None and not task.done():
-                task.cancel()
+            self._cancel_once(task)
+            self._track_retired_task(task)
         if rt.inputs:
             returned = []
             for item in rt.inputs:
@@ -518,31 +685,37 @@ class ChatService:
             existing_ids = {p["id"] for p in self._pending}
             self._pending = [r for r in returned if r["id"] not in existing_ids] + self._pending
         self._current = None
-        self._state = "idle"
         self._emit_nowait("chat.state", state="idle", round_id=rt.round_id)
-        asyncio.create_task(self._finalize_cancelled(rt))
+        self._schedule_settlement(rt, cancelled=True)
         self._wake.set()
 
     async def _finalize_cancelled(self, rt: ActiveRound) -> None:
         if rt.finished:
             return
-        rt.finished = True
         try:
-            self.db.finalize_round(rt.round_id, "cancelled")
-            self.db.execute("UPDATE rounds SET memory_state='none' WHERE id=?", (rt.round_id,))
-            if self._exiting and not rt.first_delivered:
-                for row in self.db.messages_for_round(rt.round_id):
-                    if row["role"] == "user":
-                        self._mark_unanswered(row["id"])
-        except Exception:  # noqa: BLE001
-            pass
-        await self._emit("round_finished", round_id=rt.round_id, status="cancelled")
+            try:
+                self.db.finalize_round(rt.round_id, "cancelled")
+                self.db.execute("UPDATE rounds SET memory_state='none' WHERE id=?", (rt.round_id,))
+                if self._exiting and not rt.first_delivered:
+                    for row in self.db.messages_for_round(rt.round_id):
+                        if row["role"] == "user":
+                            self._mark_unanswered(row["id"])
+            except Exception:  # noqa: BLE001
+                pass
+            await self._emit("round_finished", round_id=rt.round_id, status="cancelled")
+        finally:
+            rt.finished = True
+            if self._current is rt:
+                self._current = None
+            self._wake.set()
 
     # ------------------------------------------------------------------ 生成
     def _preference_context(self) -> tuple[str, str]:
         return build_preference_context(self.config.preferences())
 
     async def _build_messages(self, rt: ActiveRound) -> list[dict[str, str]]:
+        if rt.cancelled or self._exiting:
+            raise asyncio.CancelledError
         address_instruction, preference_context = self._preference_context()
         if rt.proactive:
             query = "主动发起或延续一次交谈"
@@ -553,7 +726,7 @@ class ChatService:
             valid_index = 0
             for item in rt.inputs:
                 if item["kind"] == "image":
-                    meta = _meta(item)
+                    meta = row_meta(item)
                     if meta.get("image_status") == "described" and meta.get("image_description"):
                         valid_index += 1
                         parts.append(f"{valid_index}. [一张图片]：{meta['image_description']}")
@@ -571,10 +744,14 @@ class ChatService:
         # 长期回忆
         memory_text = ""
         try:
+            if rt.cancelled or self._exiting:
+                raise asyncio.CancelledError
             recall = await self.memory.recall(query, exclude_round_ids={rt.round_id})
             memory_text = recall.render() if recall.available else ""
             if not recall.available and recall.reason and self.config.settings.get("memory.recall_enabled", False):
                 self._emit_nowait("memory.unavailable", reason=recall.reason, round_id=rt.round_id)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001
             log.info("回忆失败：%s", type(exc).__name__)
         knowledge = ""
@@ -583,6 +760,8 @@ class ChatService:
         selection: SingingSelection | None = None
         segment: SingingSegment | None = None
         if not rt.proactive:
+            if rt.cancelled or self._exiting:
+                raise asyncio.CancelledError
             try:
                 plan = await self.singing.prepare(query)
             except Exception as exc:  # noqa: BLE001
@@ -619,31 +798,32 @@ class ChatService:
     async def _generate_round(self, rt: ActiveRound) -> None:
         sentinel_pushed = False
 
-        async def push(item: Any) -> None:
-            if rt.cancelled or self._exiting:
-                raise asyncio.CancelledError
-            await rt.queue.put(item)
+        async def push(items: tuple[Any, ...] | list[Any]) -> None:
+            for item in items:
+                if rt.cancelled or self._exiting:
+                    raise asyncio.CancelledError
+                if isinstance(item, SingingCue):
+                    if rt.selection is not None:
+                        await rt.queue.put(("sing", rt.selection))
+                else:
+                    await rt.queue.put(("draft", item))
 
         try:
+            if rt.cancelled or self._exiting:
+                raise asyncio.CancelledError
             messages = await self._build_messages(rt)
+            if rt.cancelled or self._exiting:
+                raise asyncio.CancelledError
             if not self.config.endpoint("chat").ready:
                 raise ModelNotReady("聊天模型尚未就绪，请先在设置中配置并验证聊天模型")
             parser = StreamingReplyParser(self.tone_mapper, segment=rt.singing_segment)
+            if rt.cancelled or self._exiting:
+                raise asyncio.CancelledError
             async for delta in self.client.chat_stream("chat", messages):
                 if rt.cancelled or self._exiting:
                     raise asyncio.CancelledError
-                for item in parser.feed(delta):
-                    if isinstance(item, SingingCue):
-                        if rt.selection is not None:
-                            await push(("sing", rt.selection))
-                    else:
-                        await push(("draft", item))
-            for item in parser.finish():
-                if isinstance(item, SingingCue):
-                    if rt.selection is not None:
-                        await push(("sing", rt.selection))
-                else:
-                    await push(("draft", item))
+                await push(parser.feed(delta))
+            await push(parser.finish())
         except asyncio.CancelledError:
             rt.cancelled = True
         except Exception as exc:  # noqa: BLE001
@@ -683,81 +863,119 @@ class ChatService:
             log.warning("交付异常：%s", type(exc).__name__)
             rt.generation_error = rt.generation_error or type(exc).__name__
         finally:
-            if rt.cancelled and not rt.first_delivered:
-                await self._finalize_cancelled(rt)
-                return
-            if rt.finished:
-                return
-            await self._finalize_round(rt)
+            self._schedule_settlement(rt, cancelled=rt.cancelled and not rt.first_delivered)
+
+    async def _present_segment(
+        self,
+        rt: ActiveRound,
+        *,
+        kind: str,
+        content: str,
+        model_content: str,
+        tone: str,
+        expression: str,
+        expression_id: str,
+        notify_body: str,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if rt.cancelled or self._exiting:
+            return None
+        rt.segment_index += 1
+        message_id = str(uuid.uuid4())
+        extra = {"meta_json": json.dumps(meta, ensure_ascii=False)} if meta is not None else {}
+        row = self.db.add_message(
+            id=message_id, role="assistant", kind=kind, content=content, model_content=model_content,
+            round_id=rt.round_id, segment_index=rt.segment_index, tone=tone, expression=expression,
+            status="displayed", created_at=now_iso(), **extra,
+        )
+        rt.first_delivered = True
+        await self._emit(
+            "present_segment", round_id=rt.round_id, message=self.message_view(row), expression_id=expression_id,
+        )
+        if self._tray:
+            await self._emit("tray_notify", title="洛天依", body=notify_body)
+        return row
+
+    def _sound_suppressed(self, rt: ActiveRound) -> bool:
+        return rt.sound_stopped or self._tray or self._exiting
 
     async def _deliver_say(self, rt: ActiveRound, draft: ReplyDraft) -> None:
-        if rt.cancelled or self._exiting:
-            return
-        rt.segment_index += 1
-        message_id = str(uuid.uuid4())
-        ts = now_iso()
-        row = self.db.add_message(
-            id=message_id, role="assistant", kind="text", content=draft.content, model_content=draft.sound_content,
-            round_id=rt.round_id, segment_index=rt.segment_index, tone=draft.tone, expression=draft.expression,
-            status="displayed", created_at=ts,
-        )
-        rt.first_delivered = True
-        self._state = "speaking"
-        await self._emit(
-            "present_segment", round_id=rt.round_id, message=self.message_view(row),
+        row = await self._present_segment(
+            rt,
+            kind="text",
+            content=draft.content,
+            model_content=draft.sound_content,
+            tone=draft.tone,
+            expression=draft.expression,
             expression_id=self._expression_map.get(draft.expression, "normal"),
+            notify_body=draft.content[:80],
         )
-        if self._tray:
-            await self._emit("tray_notify", title="洛天依", body=draft.content[:80])
-        await self._maybe_speak(rt, row, draft.sound_content, draft.tone, kind="say")
+        if row is None:
+            return
+        await self._maybe_speak(rt, row, draft.sound_content, draft.tone)
 
     async def _deliver_sing(self, rt: ActiveRound, selection: SingingSelection) -> None:
-        if rt.cancelled or self._exiting:
-            return
-        rt.segment_index += 1
-        message_id = str(uuid.uuid4())
-        ts = now_iso()
         content = f"♪《{selection.title}》· {selection.segment_name}"
         meta = {"sing": {"song_id": selection.song_id, "title": selection.title, "segment_id": selection.segment_id, "segment_name": selection.segment_name, "audio_path": selection.audio_path, "duration_ms": selection.duration_ms}}
-        row = self.db.add_message(
-            id=message_id, role="assistant", kind="sing", content=content, model_content=content,
-            round_id=rt.round_id, segment_index=rt.segment_index, tone="happy", expression="唱歌",
-            status="displayed", created_at=ts, meta_json=json.dumps(meta, ensure_ascii=False),
+        row = await self._present_segment(
+            rt,
+            kind="sing",
+            content=content,
+            model_content=content,
+            tone="happy",
+            expression="唱歌",
+            expression_id="sing",
+            notify_body=content,
+            meta=meta,
         )
-        rt.first_delivered = True
-        self._state = "singing"
-        await self._emit(
-            "present_segment", round_id=rt.round_id, message=self.message_view(row), expression_id="sing",
-        )
-        if self._tray:
-            await self._emit("tray_notify", title="洛天依", body=content)
-        self.singing.record_played(selection)
-        # 点唱不受关闭自动朗读影响，但驻留/停止时同样静音
-        if self._tray or rt.sound_stopped or self._exiting:
+        if row is None:
             return
+        # 点唱不受关闭自动朗读影响，但驻留/停止时同样静音，也不记入最近演唱
+        if self._sound_suppressed(rt):
+            return
+        lines = [{"start_ms": line.start_ms, "end_ms": line.end_ms, "text": line.text} for line in selection.lines]
+        await self._play(
+            rt,
+            message_id=row["id"],
+            kind="sing",
+            audio_path=selection.audio_path,
+            duration_ms=selection.duration_ms,
+            lines=lines,
+            expression="唱歌",
+            error_text="演唱音频播放失败",
+            on_started=lambda: self.singing.record_played(selection),
+        )
+
+    async def _play(
+        self,
+        rt: ActiveRound,
+        *,
+        message_id: str,
+        kind: str,
+        audio_path: str,
+        duration_ms: int,
+        lines: list[dict[str, Any]],
+        expression: str | None,
+        error_text: str,
+        on_started: Callable[[], None] | None = None,
+    ) -> None:
         play_id = str(uuid.uuid4())
         rt.current_play_id = play_id
-        rt.current_message_id = message_id
         rt.play_future = asyncio.get_running_loop().create_future()
-        lines = [{"start_ms": line.start_ms, "end_ms": line.end_ms, "text": line.text} for line in selection.lines]
         await self._emit(
-            "play", play_id=play_id, message_id=message_id, kind="sing", audio_path=selection.audio_path,
-            duration_ms=selection.duration_ms, lines=lines, expression="唱歌",
+            "play", play_id=play_id, message_id=message_id, kind=kind, audio_path=audio_path,
+            duration_ms=duration_ms, lines=lines, expression=expression,
         )
+        if on_started is not None:
+            on_started()
         status = await self._wait_play(rt, play_id)
         if status == "stopped":
             rt.sound_stopped = True
         elif status == "failed":
-            await self._emit("playback.error", message_id=message_id, error="演唱音频播放失败")
+            await self._emit("playback.error", message_id=message_id, error=error_text)
 
-    async def _maybe_speak(self, rt: ActiveRound, row: dict[str, Any], sound_text: str, tone: str, *, kind: str) -> None:
-        allowed = (
-            not self._tray
-            and not rt.sound_stopped
-            and not self._exiting
-            and self.config.auto_read()
-            and self.config.tts_consent()
-        )
+    async def _maybe_speak(self, rt: ActiveRound, row: dict[str, Any], sound_text: str, tone: str) -> None:
+        allowed = not self._sound_suppressed(rt) and self.config.auto_read() and self.config.tts_consent()
         if not allowed or not self.config.endpoint("tts").ready or self.tts_reference_loader is None:
             return
         sound = build_sound_content(sound_text)
@@ -776,39 +994,38 @@ class ChatService:
                     audio_path = await rt.synth_task
                 except asyncio.CancelledError:
                     rt.synth_task = None
-                    if rt.sound_stopped or self._tray or self._exiting:
+                    if self._sound_suppressed(rt):
                         return
                     raise
                 finally:
                     rt.synth_task = None
         except Exception as exc:  # noqa: BLE001
-            if rt.sound_stopped or self._tray or self._exiting:
+            if self._sound_suppressed(rt):
                 return
             message = str(exc)[:160] if isinstance(exc, ModelError) else f"语音合成失败（{type(exc).__name__}）"
             log.info("TTS 失败：%s", message)
             await self._emit("tts.error", message_id=message_id, error=message)
             return
-        if rt.sound_stopped or self._tray or self._exiting:
+        if self._sound_suppressed(rt):
             return
-        play_id = str(uuid.uuid4())
-        rt.current_play_id = play_id
-        rt.current_message_id = message_id
-        rt.play_future = asyncio.get_running_loop().create_future()
-        await self._emit(
-            "play", play_id=play_id, message_id=message_id, kind="say", audio_path=str(audio_path),
-            duration_ms=0, lines=[], expression=row.get("expression"),
+        await self._play(
+            rt,
+            message_id=message_id,
+            kind="say",
+            audio_path=str(audio_path),
+            duration_ms=0,
+            lines=[],
+            expression=row.get("expression"),
+            error_text="语音播放失败",
         )
-        status = await self._wait_play(rt, play_id)
-        if status == "stopped":
-            rt.sound_stopped = True
-        elif status == "failed":
-            await self._emit("playback.error", message_id=message_id, error="语音播放失败")
 
     async def _synthesize_audio(self, text: str, tone: str, cache_path: Path, tts_cfg: dict[str, Any]) -> Path:
         if self.tts_reference_loader is None:
             raise ModelError("缺少参考音频")
         reference = await asyncio.to_thread(self.tts_reference_loader, tone)
         audio_bytes, mime, _name = reference
+        if self._exiting:
+            raise asyncio.CancelledError
         fmt = str(tts_cfg.get("format") or "wav")
         blob = await self.client.synthesize_tts(
             text, audio_bytes, mime, output_format=fmt,
@@ -833,14 +1050,12 @@ class ChatService:
             raise
         if rt.current_play_id == play_id:
             rt.current_play_id = None
-            rt.current_message_id = None
             rt.play_future = None
         return str(status)
 
     def _stop_sound(self, rt: ActiveRound) -> None:
         rt.sound_stopped = True
-        if rt.synth_task is not None and not rt.synth_task.done():
-            rt.synth_task.cancel()
+        self._cancel_once(rt.synth_task)
         play_id = rt.current_play_id
         if rt.play_future is not None and not rt.play_future.done():
             rt.play_future.set_result("stopped")
@@ -852,20 +1067,16 @@ class ChatService:
     async def _finalize_round(self, rt: ActiveRound) -> None:
         if rt.finished:
             return
-        rt.finished = True
         try:
             rows = self.db.messages_for_round(rt.round_id)
             user_rows = [r for r in rows if r["role"] == "user" and r["status"] == "displayed"]
             char_rows = [r for r in rows if r["role"] == "assistant" and r["status"] == "displayed" and r["kind"] in {"text", "sing"}]
             if self._exiting or rt.cancelled:
                 status = "interrupted"
-            elif rt.generation_error and not char_rows:
-                status = "failed"
             elif rt.generation_error:
                 status = "failed"
             else:
                 status = "completed"
-            rt.final_status = status
             self.db.finalize_round(rt.round_id, status)
             if rt.generation_error and not char_rows:
                 for r in user_rows:
@@ -883,10 +1094,10 @@ class ChatService:
             if not rt.proactive and char_rows:
                 self.maintenance.note_round_completed()
                 self._schedule_maintenance()
-            self._state = "idle"
             await self._emit("round_finished", round_id=rt.round_id, status=status, error=rt.generation_error)
             await self._emit("chat.state", state="idle", round_id=rt.round_id)
         finally:
+            rt.finished = True
             if self._current is rt:
                 self._current = None
             if self._proactive_opportunity and self._proactive_idle_since is None and not self._pending and not self._exiting:
@@ -897,7 +1108,6 @@ class ChatService:
         """退出时仅做必要本地写入：保留已提交消息、标记未答复输入、不调用摘要/画像模型。"""
         if rt.finished:
             return
-        rt.finished = True
         try:
             rows = self.db.messages_for_round(rt.round_id)
             user_rows = [r for r in rows if r["role"] == "user" and r["status"] == "displayed"]
@@ -913,29 +1123,29 @@ class ChatService:
                     pass
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            rt.finished = True
+            if self._current is rt:
+                self._current = None
+            self._wake.set()
+
+    def _set_message_flags(self, message_id: str, **flags: bool) -> None:
+        row = self.db.get_message(message_id)
+        if row is None:
+            return
+        meta = row_meta(row)
+        for key, value in flags.items():
+            meta[key] = value
+        self.db.update_message(message_id, meta_json=json.dumps(meta, ensure_ascii=False))
+        updated = self.db.get_message(message_id)
+        if updated is not None:
+            self._emit_nowait("message.updated", message=self.message_view(updated))
 
     def _mark_unanswered(self, message_id: str) -> None:
-        row = self.db.get_message(message_id)
-        if row is None:
-            return
-        meta = _meta(row)
-        meta["unanswered"] = True
-        meta["interrupted"] = True
-        self.db.update_message(message_id, meta_json=json.dumps(meta, ensure_ascii=False))
-        updated = self.db.get_message(message_id)
-        if updated is not None:
-            self._emit_nowait("message.updated", message=self.message_view(updated))
+        self._set_message_flags(message_id, unanswered=True, interrupted=True)
 
     def _mark_batch_no_reply(self, message_id: str) -> None:
-        row = self.db.get_message(message_id)
-        if row is None:
-            return
-        meta = _meta(row)
-        meta["no_reply"] = True
-        self.db.update_message(message_id, meta_json=json.dumps(meta, ensure_ascii=False))
-        updated = self.db.get_message(message_id)
-        if updated is not None:
-            self._emit_nowait("message.updated", message=self.message_view(updated))
+        self._set_message_flags(message_id, no_reply=True)
 
     def _schedule_maintenance(self) -> None:
         if self._exiting:
@@ -962,9 +1172,10 @@ class ChatService:
 
     async def cancel_background_maintenance(self) -> None:
         """备份/恢复暂停期间停止后台摘要/画像写入，避免快照与设置/数据库不一致。"""
-        tasks = [task for task in self._maintenance_tasks if not task.done()]
+        current = asyncio.current_task()
+        tasks = [task for task in self._maintenance_tasks if task is not current and not task.done()]
         for task in tasks:
-            task.cancel()
+            self._cancel_once(task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -978,14 +1189,6 @@ class ChatService:
             task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         except RuntimeError:
             pass
-
-
-def _meta(row: dict[str, Any]) -> dict[str, Any]:
-    try:
-        data = json.loads(row.get("meta_json") or "{}")
-        return data if isinstance(data, dict) else {}
-    except (TypeError, ValueError):
-        return {}
 
 
 def math_log2(value: float) -> float:
