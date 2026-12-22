@@ -1582,7 +1582,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "已驻留后台",
                 "窗口关闭后程序仍会驻留在系统托盘：新消息只提示、不自动出声；驻留期间主动发言、动态检查与日记任务仍可能调用模型并产生费用。\n"
-                "可在托盘图标菜单返回或退出，也可在设置底部更改关闭主窗口时的操作。",
+                "可在托盘图标菜单返回或退出，也可在「设置 → 程序运行」中更改关闭主窗口时的操作。",
             )
             self._tray_hint_shown = True
             self.ui_state.setValue("tray_hint_shown", True)

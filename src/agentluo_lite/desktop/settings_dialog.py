@@ -1,4 +1,4 @@
-"""设置对话框：模型与朗读、偏好与头像、主动发言与长期回忆、档案备份、缓存与说明。"""
+"""设置对话框：模型与朗读、偏好与头像、主动发言与长期回忆、档案备份、程序运行与说明。"""
 
 from __future__ import annotations
 
@@ -62,29 +62,8 @@ class SettingsDialog(QDialog):
         self._build_preferences_tab()
         self._build_behaviour_tab()
         self._build_archive_tab()
-        self._build_cache_tab()
+        self._build_runtime_tab()
         bottom = QHBoxLayout()
-        label = QLabel("关闭主窗口时")
-        label.setStyleSheet("font-size: 16px;")
-        bottom.addWidget(label)
-        help_btn = QToolButton()
-        help_btn.setAccessibleName("关闭主窗口时的说明")
-        help_btn.setAutoRaise(True)
-        help_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxQuestion))
-        help_btn.setIconSize(QSize(20, 20))
-        help_btn.clicked.connect(self._show_close_help)
-        bottom.addWidget(help_btn)
-        self.close_action = QComboBox()
-        self.close_action.setAccessibleName(label.text())
-        label.setBuddy(self.close_action)
-        self.close_action.setStyleSheet("font-size: 16px;")
-        self.close_action.addItem("驻留系统托盘", False)
-        self.close_action.addItem("退出程序", True)
-        self.close_action.setCurrentIndex(self.close_action.findData(self.host.quit_on_close))
-        self.close_action.currentIndexChanged.connect(
-            lambda index: self.host.set_quit_on_close(self.close_action.itemData(index))
-        )
-        bottom.addWidget(self.close_action)
         bottom.addStretch(1)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)
@@ -999,10 +978,35 @@ class SettingsDialog(QDialog):
         )
         self.import_btn.setEnabled(available)
 
-    # ================================================================== 缓存与说明
-    def _build_cache_tab(self) -> None:
+    # ================================================================== 程序运行与说明
+    def _build_runtime_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
+        actions = QHBoxLayout()
+        label = QLabel("关闭主窗口时")
+        label.setStyleSheet("font-size: 16px;")
+        actions.addWidget(label)
+        help_btn = QToolButton()
+        help_btn.setAccessibleName("关闭主窗口时的说明")
+        help_btn.setAutoRaise(True)
+        help_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxQuestion))
+        help_btn.setIconSize(QSize(20, 20))
+        help_btn.clicked.connect(self._show_close_help)
+        actions.addWidget(help_btn)
+        self.close_action = QComboBox()
+        self.close_action.setAccessibleName(label.text())
+        label.setBuddy(self.close_action)
+        self.close_action.setStyleSheet("font-size: 16px;")
+        self.close_action.addItem("驻留系统托盘", False)
+        self.close_action.addItem("退出程序", True)
+        self.close_action.setCurrentIndex(self.close_action.findData(self.host.quit_on_close))
+        self.close_action.currentIndexChanged.connect(
+            lambda index: self.host.set_quit_on_close(self.close_action.itemData(index))
+        )
+        actions.addWidget(self.close_action)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
         cache_box = QGroupBox("缓存管理")
         cl = QHBoxLayout(cache_box)
         self.cache_label = QLabel("正在统计…")
@@ -1016,6 +1020,11 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setObjectName("hintLabel")
         layout.addWidget(note)
+        layout.addStretch(1)
+        self.tabs.addTab(_scroll(page), "程序运行")
+
+        page = QWidget()
+        layout = QVBoxLayout(page)
         help_box = QGroupBox("使用说明")
         hl = QVBoxLayout(help_box)
         help_text = QLabel(
@@ -1032,7 +1041,7 @@ class SettingsDialog(QDialog):
         help_text.setObjectName("helpLabel")
         hl.addWidget(help_text)
         layout.addWidget(help_box, 1)
-        self.tabs.addTab(_scroll(page), "缓存与使用说明")
+        self.tabs.addTab(_scroll(page), "使用说明")
 
     def refresh_cache(self) -> None:
         if not self._profile_ready():

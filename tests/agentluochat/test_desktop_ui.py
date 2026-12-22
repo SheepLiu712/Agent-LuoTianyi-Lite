@@ -1271,6 +1271,11 @@ def test_close_choice_persists_and_exits_without_entering_tray(window_factory, q
     state = tmp_path / "ui_state.ini"
     window, engine = window_factory(show=True, ui_state_path=state)
     settings = _open_settings(window, qt_app)
+    assert not settings.close_action.isVisible()
+    tabs = settings.tabs
+    assert [tabs.tabText(i) for i in (4, 5)] == ["程序运行", "使用说明"]
+    tabs.setCurrentIndex(4)
+    assert settings.close_action.isVisible() and settings.cache_label.isVisible()
     assert settings.close_action.currentText() == "驻留系统托盘"
     settings.close_action.setCurrentText("退出程序")
     settings.close()
@@ -1302,6 +1307,7 @@ def test_tray_unavailable_can_cancel_close(window_factory, qt_app, monkeypatch):
 def test_close_choice_can_switch_back_to_tray(window_factory, qt_app):
     window, engine = window_factory(show=True)
     settings = _open_settings(window, qt_app)
+    settings.tabs.setCurrentIndex(4)
     settings.close_action.setCurrentText("退出程序")
     settings.close_action.setCurrentText("驻留系统托盘")
     settings.close()
