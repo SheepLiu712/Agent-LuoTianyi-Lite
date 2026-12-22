@@ -278,7 +278,7 @@ class MainWindow(QMainWindow):
 
         self.image_btn = tool("picture_icon.png", "发送图片", self.choose_image)
         self.volume_btn = tool("volume.png", "音量", self._show_volume)
-        self.settings_btn = tool("setting.png", "设置", self._show_settings_menu)
+        self.settings_btn = tool("setting.png", "设置", self.open_settings)
         self.moments_btn = tool("dynamic.png", "动态", self.open_moments)
         self.stop_btn = tool("stop_agent_msg.png", "停止本轮声音", self.stop_playback)
         self.stop_btn.hide()
@@ -292,23 +292,14 @@ class MainWindow(QMainWindow):
         self.input.typing.connect(self._on_typing)
         self.send_btn = self.input.send
         layout.addWidget(self.input)
-        self._build_tools()
+        self._build_volume_popup()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         if hasattr(self, "stage"):
             self.stage.setFixedWidth(min(self.height() * 3 // 4, self.width() - 502))
 
-    def _build_tools(self) -> None:
-        self.settings_menu = QMenu(self)
-        for title, page in (("个人头像", 1), ("相处模式设置", 1), ("LLM 模型设置", 0),
-                            ("主动发言与长期回忆", 2), ("聊天与记忆迁移", 3), ("缓存管理", 4)):
-            self.settings_menu.addAction(title).triggered.connect(
-                lambda checked=False, index=page, avatar=title == "个人头像": self._open_page(index, avatar)
-            )
-        self.settings_menu.addAction("刷新历史", self.refresh_local_history)
-        self.settings_menu.addSeparator()
-        self.calls_action = self.settings_menu.addAction("通话记录（只读）", self.open_call_records)
+    def _build_volume_popup(self) -> None:
         self.volume_popup = QFrame(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.volume_popup.setStyleSheet(VOLUME_STYLE)
         self.volume_popup.setFixedSize(32, 150)
@@ -320,18 +311,6 @@ class MainWindow(QMainWindow):
         self.volume_slider.valueChanged.connect(self._change_volume)
         self.volume_slider.sliderReleased.connect(self._save_toolbar_volume)
         layout.addWidget(self.volume_slider)
-
-    def _show_settings_menu(self) -> None:
-        self.settings_menu.popup(self.settings_btn.mapToGlobal(self.settings_btn.rect().bottomLeft()))
-
-    def _open_page(self, index: int, avatar: bool) -> None:
-        self.open_settings()
-        dialog = self.settings_dialog
-        dialog.tabs.setCurrentIndex(index)
-        if index == 1:
-            target = dialog.choose_avatar_btn if avatar else dialog.pref_relationship
-            dialog.tabs.currentWidget().ensureWidgetVisible(target)
-            target.setFocus()
 
     def _show_volume(self) -> None:
         self.volume_slider.blockSignals(True)
@@ -590,7 +569,6 @@ class MainWindow(QMainWindow):
         self.image_btn.setIcon(self._icon("picture_icon.png" if image_ready else "picture_icon_un.png"))
         self.image_btn.setToolTip("发送图片" if image_ready else "请先在设置中配置图片理解模型")
         self.stop_btn.setEnabled(self._profile_ready)
-        self.calls_action.setEnabled(self._profile_ready)
         self.volume_btn.setEnabled(self._profile_ready)
         self.moments_btn.setEnabled(self._profile_ready)
         if not self._profile_ready:

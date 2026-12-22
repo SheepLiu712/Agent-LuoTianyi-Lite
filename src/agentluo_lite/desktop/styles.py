@@ -159,3 +159,16 @@ VOLUME_STYLE = """
     QSlider::handle:vertical { background: white; border: 1px solid #B3D6E9;
         height: 14px; margin: -2px -4px; border-radius: 7px; }
 """
+
+SETTINGS_STYLE = DIALOG_STYLE + """
+    QFrame#settingsSection { background: white; border: 1px solid #DBE7F0; border-radius: 10px; }
+    QLabel, QCheckBox, QRadioButton, QLineEdit, QPlainTextEdit, QComboBox, QSpinBox, QPushButton {
+        font-size: 16px; color: #1F3340;
+    }
+    QTabBar::tab { font-size: 16px; padding: 10px 15px; }
+    QRadioButton, QCheckBox { spacing: 8px; }
+    QToolButton { background: transparent; border: none; border-radius: 14px; }
+    QToolButton:hover, QToolButton:focus { background: #E6F4FC; }
+    QLabel#hintLabel { font-size: 15px; color: #526470; }
+    QPushButton:disabled, QCheckBox:disabled { color: #8193A0; }
+"""

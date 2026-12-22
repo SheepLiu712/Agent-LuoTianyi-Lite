@@ -443,8 +443,10 @@ def test_load_older_uses_before_seq_and_merges_without_reset(window_factory, qt_
 
 def test_call_records_readonly_result_separate_and_fenced_pagination(window_factory, qt_app) -> None:
     window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    settings.tabs.setCurrentIndex(3)
     engine.calls.clear()
-    window.calls_action.trigger()
+    settings.calls_btn.click()
     _pump(qt_app)
     dialog = window.call_records_dialog
     assert dialog is not None
@@ -658,6 +660,7 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     window._apply_boot(boot)
     _pump(qt_app)
     settings = _open_settings(window, qt_app)
+    settings.detail_mode.click()
     assert list(settings._model_rows) == list(PURPOSES)
     for purpose, row in settings._model_rows.items():
         spec = purpose_spec(purpose)
@@ -694,7 +697,7 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     assert chat["key"].text() == ""
 
     # 后三类只用已适配服务商，绝不提交任意 base_url；TTS 同时提交业务空间编号
-    settings.one_workspace.setText("llm-ws-01")
+    settings.tts_workspace.setText("llm-ws-01")
     for purpose in ("tts", "embedding", "rerank"):
         row = settings._model_rows[purpose]
         row["model"].setText(f"m-{purpose}")
@@ -731,12 +734,13 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     _pump(qt_app)
 
     # 一键配置同样清理密钥输入
+    settings.one_mode.click()
     settings.one_key.setText("sk-one")
     monkeypatch.setattr(settings_module.QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     settings._save_one_key()
     _pump(qt_app)
     one_call = engine.take("save_one_key")
-    assert one_call["args"] == ("sk-one", "llm-ws-01")
+    assert one_call["args"] == ("sk-one", "ws-demo")
     engine.respond(one_call, value=None)
     _pump(qt_app)
     assert settings.one_key.text() == ""
@@ -1176,7 +1180,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     pending_moments = engine.pending("moments_list")
     assert len(pending_moments) >= 2
     moments_req = pending_moments[-1]
-    window.calls_action.trigger()
+    settings.calls_btn.click()
     _pump(qt_app)
     call_dialog = window.call_records_dialog
     assert call_dialog is not None
@@ -1247,7 +1251,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     memory_dialog._delete()
     _pump(qt_app)
     assert not any(call["method"] == "delete_memory" for call in engine.calls)
-    window.calls_action.trigger()
+    settings.calls_btn.click()
     window.open_moments()
     _pump(qt_app)
     assert not any(call["method"] in {"call_records", "moments_list", "mark_read"} for call in engine.calls)
@@ -1321,7 +1325,7 @@ def test_hidden_tray_profile_switch_mutes_new_core_and_foreground_resets(window_
 
 def test_call_records_plain_text_and_bounded_strings(window_factory, qt_app) -> None:
     window, engine = window_factory(show=True)
-    window.calls_action.trigger()
+    _open_settings(window, qt_app).calls_btn.click()
     _pump(qt_app)
     dialog = window.call_records_dialog
     assert dialog is not None
@@ -1579,8 +1583,10 @@ def test_toolbar_preserves_draft_and_controls_volume_and_settings(window_factory
     assert engine.take("set_volume")["args"] == (0.42,)
     window.volume_popup.hide()
     window.settings_btn.click()
-    next(action for action in window.settings_menu.actions() if action.text() == "相处模式设置").trigger()
-    window.settings_menu.hide()
+    _pump(qt_app)
+    assert window.settings_dialog.isVisible()
+    assert qt_app.activePopupWidget() is None
+    window.settings_dialog.tabs.setCurrentIndex(1)
     _pump(qt_app)
     assert window.settings_dialog.pref_relationship.isVisible()
     window.settings_dialog.close()
@@ -1654,3 +1660,46 @@ def test_comment_drafts_follow_post_and_diary_is_read_only(window_factory, qt_ap
     engine.respond(sent, value={"id": "reply"})
     _pump(qt_app)
     assert dialog.comment_input.toPlainText() == "好听"
+
+
+def test_settings_modes_help_and_separate_cache_tab(window_factory, qt_app):
+    from PySide6.QtWidgets import QPushButton, QToolButton
+
+    window, engine = window_factory(show=True)
+    window.settings_btn.click()
+    _pump(qt_app)
+    dialog = window.settings_dialog
+    engine.calls.clear()
+    assert dialog.one_mode.isChecked() and dialog.one_key.isVisible()
+    assert not dialog.tts_workspace.isVisible()
+    dialog.one_workspace.setText("ws-draft")
+    dialog.detail_mode.click()
+    _pump(qt_app)
+    assert not dialog.one_key.isVisible() and not dialog.one_workspace.isVisible()
+    assert all(row["key"].isVisible() for row in dialog._model_rows.values())
+    assert dialog.tts_workspace.isVisible() and dialog.tts_consent.isVisible()
+    dialog.tts_workspace.setText("ws-manual")
+    dialog.one_mode.click()
+    _pump(qt_app)
+    assert dialog.one_workspace.text() == "ws-draft"
+    assert dialog.one_key.isVisible() and not dialog.tts_workspace.isVisible()
+    assert dialog.auto_read.isVisible() and dialog.volume.isVisible()
+    assert not engine.calls
+    tabs = dialog.tabs
+    assert [tabs.tabText(i) for i in (4, 5)] == ["缓存", "使用说明"]
+    tabs.setCurrentIndex(4)
+    assert dialog.cache_label.isVisible()
+    tabs.setCurrentIndex(5)
+    assert not dialog.cache_label.isVisible()
+    button = next(b for b in tabs.currentWidget().findChildren(QToolButton) if b.accessibleName() == "首次使用的说明")
+    assert not button.icon().isNull()
+    button.click()
+    _pump(qt_app)
+    popup = qt_app.activeModalWidget()
+    assert isinstance(popup, QDialog) and not isinstance(popup, QMessageBox)
+    assert "空白档案" in popup.findChild(QLabel).text()
+    buttons = popup.findChildren(QPushButton)
+    assert [b.text() for b in buttons] == ["确定"]
+    buttons[0].click()
+    _pump(qt_app)
+    assert qt_app.activeModalWidget() is None

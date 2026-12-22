@@ -5,18 +5,18 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox,
-    QTabWidget, QVBoxLayout, QWidget,
+    QRadioButton, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..model_registry import PURPOSES, purpose_spec
 from ..settings import RELATIONSHIP_PRESETS
 from .avatar_crop_dialog import AvatarCropDialog, AvatarImageError, load_avatar_image
-from .styles import PRIMARY_BUTTON_STYLE, TITLE_STYLE
+from .styles import PRIMARY_BUTTON_STYLE, SETTINGS_STYLE, TITLE_STYLE
 from .view_state import memory_live, normalize_memory_state
 
 log = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ STATE_TEXT = {
     "ready": "长期回忆可用",
 }
 MEMORY_HELP = (
-    "长期回忆仅在启用、检索模型配齐且索引核验通过后使用；未就绪时历史、摘要与画像照常工作。\n"
+    "请先勾选启用长期回忆，再建立索引。长期回忆仅在启用、检索模型配齐且索引核验通过后使用；未就绪时历史、摘要与画像照常工作。\n"
     "首次启用、恢复备份或更换向量模型后，需要你确认才会把个人记忆文本发给所选向量化服务并可能产生费用。\n"
     "建立索引期间可以继续聊天；先处理稳定快照，再补齐期间新增的记忆，核验后才切换为可用。"
 )
@@ -56,15 +56,19 @@ class SettingsDialog(QDialog):
         self.memory_dialog: Any = None
         self.setWindowTitle("设置")
         self.resize(900, 720)
+        self.setStyleSheet(SETTINGS_STYLE)
         self.setModal(False)
         root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
         self.tabs = QTabWidget()
+        self.tabs.tabBar().setExpanding(False)
         root.addWidget(self.tabs, 1)
         self._build_models_tab()
         self._build_preferences_tab()
         self._build_behaviour_tab()
         self._build_archive_tab()
         self._build_cache_tab()
+        self._build_help_tab()
         bottom = QHBoxLayout()
         bottom.addStretch(1)
         close_btn = QPushButton("关闭")
@@ -73,62 +77,135 @@ class SettingsDialog(QDialog):
         root.addLayout(bottom)
         self.refresh_from_host()
 
+    def _show_help(self, title: str, text: str) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(title)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.setFixedWidth(480)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(20)
+        message = QLabel()
+        message.setTextFormat(Qt.TextFormat.PlainText)
+        message.setText(text)
+        message.setWordWrap(True)
+        message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(message)
+        ok = QPushButton("确定")
+        ok.setDefault(True)
+        ok.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        ok.clicked.connect(dialog.accept)
+        layout.addWidget(ok, 0, Qt.AlignmentFlag.AlignRight)
+        dialog.open()
+
+    def _section(self, page: QVBoxLayout, title: str, help_text: str) -> QVBoxLayout:
+        frame = QFrame()
+        frame.setObjectName("settingsSection")
+        page.addWidget(frame)
+        body = QVBoxLayout(frame)
+        body.setContentsMargins(20, 14, 20, 16)
+        body.setSpacing(12)
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        heading = QLabel(title)
+        heading.setStyleSheet(TITLE_STYLE)
+        header.addWidget(heading)
+        help_btn = QToolButton()
+        help_btn.setAccessibleName(f"{title}的说明")
+        help_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxQuestion))
+        help_btn.setIconSize(QSize(20, 20))
+        help_btn.setFixedSize(28, 28)
+        help_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        help_btn.clicked.connect(lambda: self._show_help(title, help_text))
+        header.addWidget(help_btn)
+        header.addStretch(1)
+        body.addLayout(header)
+        return body
+
     # ================================================================== 模型与朗读
     def _build_models_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        note = QLabel(
-            "模型服务会接收：当前消息与所选长期记忆（聊天/功能）、你发送的图片（图片理解）、"
-            "台词与参考音频（语音合成）、个人记忆文本与查询（向量化/重排）。只有你配置的服务会收到这些内容。\n"
-            "保存只代表配置已记录，不代表验证通过；验证会发出真实请求并可能计费。调用失败不会自动换服务或密钥。"
-        )
-        note.setWordWrap(True)
-        note.setObjectName("hintLabel")
-        layout.addWidget(note)
+        layout.setSpacing(14)
+        mode = self._section(layout, "配置模式", (
+            "OneKey 使用阿里云百炼北京地域的默认模型。详细配置可分别设置六种用途。切换模式不会保存或覆盖配置。\n\n"
+            "聊天和功能模型接收消息与选入的记忆，图片理解接收图片，语音合成接收台词与参考音频，向量化和重排接收记忆与查询。\n\n"
+            "保存只记录配置。验证会向所选服务发出真实请求，可能计费。失败时不会自动更换服务或密钥。"
+        ))
+        choices = QHBoxLayout()
+        choices.setSpacing(32)
+        self.one_mode = QRadioButton("OneKey（百炼一键配置）")
+        self.detail_mode = QRadioButton("详细配置")
+        choices.addWidget(self.one_mode)
+        choices.addWidget(self.detail_mode)
+        choices.addStretch(1)
+        mode.addLayout(choices)
 
-        one = QGroupBox("百炼一键配置（阿里云百炼 · 北京地域）")
-        form = QGridLayout(one)
-        form.addWidget(QLabel("业务空间编号（可留空，TTS 需要）"), 0, 0)
-        self.one_workspace = QLineEdit()
-        self.one_workspace.setPlaceholderText("例如 llm-xxxxxxxxxxxxxxxx")
-        form.addWidget(self.one_workspace, 0, 1)
-        form.addWidget(QLabel("API Key"), 0, 2)
+        self.one_panel = QWidget()
+        one_layout = QVBoxLayout(self.one_panel)
+        one_layout.setContentsMargins(0, 0, 0, 0)
+        one = self._section(one_layout, "百炼一键配置", (
+            "填写阿里云百炼北京地域的 API Key（服务密钥）。密钥加密保存在本机，保存后不回显。使用语音合成还需填写业务空间编号。\n\n"
+            "保存会覆盖六种用途的服务地址和模型名，共用这一把密钥，并清空原有验证状态。切换到详细配置可逐项验证。"
+        ))
+        form = QFormLayout()
+        form.setSpacing(12)
         self.one_key = QLineEdit()
         self.one_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.one_key.setPlaceholderText("输入后会加密保存在本机，界面不回显")
-        form.addWidget(self.one_key, 0, 3)
+        self.one_key.setPlaceholderText("输入百炼 API Key")
+        form.addRow("API Key", self.one_key)
+        self.one_workspace = QLineEdit()
+        self.one_workspace.setPlaceholderText("选填，语音合成需要")
+        form.addRow("业务空间编号", self.one_workspace)
+        one.addLayout(form)
         save_one = QPushButton("保存一键配置")
         save_one.setStyleSheet(PRIMARY_BUTTON_STYLE)
         save_one.clicked.connect(self._save_one_key)
-        form.addWidget(save_one, 0, 4)
-        one_note = QLabel("一键配置会按默认模型覆盖六类用途的服务地址与模型名，并共用这把密钥；已保存的旧验证状态会清空。")
-        one_note.setWordWrap(True)
-        one_note.setObjectName("hintLabel")
-        form.addWidget(one_note, 1, 0, 1, 5)
-        layout.addWidget(one)
+        actions = QHBoxLayout()
+        self.one_status = QLabel()
+        self.one_status.setObjectName("hintLabel")
+        actions.addWidget(self.one_status, 1)
+        actions.addWidget(save_one)
+        one.addLayout(actions)
+        layout.addWidget(self.one_panel)
 
+        self.detail_panel = QWidget()
+        details = QVBoxLayout(self.detail_panel)
+        details.setContentsMargins(0, 0, 0, 0)
+        details.setSpacing(14)
+        layout.addWidget(self.detail_panel)
+        self.one_mode.toggled.connect(self.one_panel.setVisible)
+        self.detail_mode.toggled.connect(self.detail_panel.setVisible)
+        self.detail_panel.hide()
+        self.one_mode.setChecked(True)
         self._model_rows: dict[str, dict[str, Any]] = {}
         for purpose in PURPOSES:
             spec = purpose_spec(purpose)
-            box = QGroupBox(spec.label)
-            grid = QGridLayout(box)
-            usage = QLabel(spec.usage)
-            usage.setWordWrap(True)
-            usage.setObjectName("hintLabel")
-            grid.addWidget(usage, 0, 0, 1, 6)
+            description = spec.usage + "\n\n" + (
+                "支持 HTTP 或 HTTPS 的 OpenAI 兼容服务地址。" if spec.base_url_editable
+                else "只能选择已适配的服务商，保存时自动生成服务地址。"
+            )
+            if spec.requires_workspace_id:
+                description += "请填写百炼业务空间编号。"
+            description += "已保存的密钥不会回显，留空沿用原密钥。验证使用已保存的配置，可能计费。"
+            box = self._section(details, spec.label.split("（")[0], description)
+            grid = QGridLayout()
+            grid.setSpacing(10)
+            grid.setColumnStretch(1, 3)
+            grid.setColumnStretch(5, 2)
+            box.addLayout(grid)
             grid.addWidget(QLabel("模型"), 1, 4)
             model = QLineEdit()
             grid.addWidget(model, 1, 5)
             base = QLineEdit()
             provider_combo: QComboBox | None = None
             if spec.base_url_editable:
-                base.setPlaceholderText("https://…（支持 HTTP/HTTPS 兼容地址）")
+                base.setPlaceholderText("https://…")
                 grid.addWidget(QLabel("服务地址"), 1, 0)
                 grid.addWidget(base, 1, 1, 1, 3)
                 next_row = 2
             else:
                 provider_combo = QComboBox()
-                provider_combo.setToolTip("仅可选择已适配的服务商；服务地址由该服务商与业务空间决定")
                 grid.addWidget(QLabel("服务商"), 1, 0)
                 grid.addWidget(provider_combo, 1, 1, 1, 3)
                 base.setReadOnly(True)
@@ -137,16 +214,21 @@ class SettingsDialog(QDialog):
                 base.setPlaceholderText(
                     "保存时由业务空间编号生成" if spec.requires_workspace_id else "由已适配服务决定（保存时生效）"
                 )
-                grid.addWidget(QLabel("服务地址（只读）"), 2, 0)
+                grid.addWidget(QLabel("服务地址"), 2, 0)
                 grid.addWidget(base, 2, 1, 1, 5)
                 next_row = 3
+            if spec.requires_workspace_id:
+                self.tts_workspace = QLineEdit()
+                grid.addWidget(QLabel("业务空间编号"), next_row, 0)
+                grid.addWidget(self.tts_workspace, next_row, 1, 1, 5)
+                next_row += 1
             grid.addWidget(QLabel("API Key"), next_row, 0)
             key = QLineEdit()
             key.setEchoMode(QLineEdit.EchoMode.Password)
-            grid.addWidget(key, next_row, 1, 1, 1)
+            grid.addWidget(key, next_row, 1, 1, 5)
             status = QLabel("…")
             status.setWordWrap(True)
-            grid.addWidget(status, next_row, 2, 1, 4)
+            status.setTextFormat(Qt.TextFormat.PlainText)
             row: dict[str, Any] = {"base": base, "model": model, "key": key, "status": status}
             if provider_combo is not None:
                 row["provider"] = provider_combo
@@ -166,31 +248,31 @@ class SettingsDialog(QDialog):
             clear_btn = QPushButton("清除密钥")
             clear_btn.clicked.connect(lambda _=False, p=purpose: self._clear_model_key(p))
             btn_row = QHBoxLayout()
-            btn_row.addStretch(1)
+            btn_row.addWidget(status, 1)
             btn_row.addWidget(clear_btn)
             btn_row.addWidget(save_btn)
             btn_row.addWidget(verify_btn)
-            grid.addLayout(btn_row, next_row, 0, 1, 6)
+            box.addLayout(btn_row)
             self._model_rows[purpose] = row
-            layout.addWidget(box)
 
-        voice_box = QGroupBox("朗读与音量")
-        vform = QGridLayout(voice_box)
-        self.auto_read = QCheckBox("自动朗读文字回复（需先启用语音合成）")
-        vform.addWidget(self.auto_read, 0, 0, 1, 3)
-        self.tts_consent = QCheckBox("允许语音合成：上传台词和参考音频到所选服务")
-        vform.addWidget(self.tts_consent, 1, 0, 1, 3)
-        consent_note = QLabel("首次开启前会再次确认：每次朗读都会上传参考音频与台词，可能产生费用，服务商可能临时处理文件；朗读结果仅作可清理缓存。")
-        consent_note.setWordWrap(True)
-        consent_note.setObjectName("hintLabel")
-        vform.addWidget(consent_note, 2, 0, 1, 3)
-        vform.addWidget(QLabel("音量"), 3, 0)
+        voice = self._section(layout, "朗读与音量", (
+            "自动朗读需要启用语音合成。首次开启时会请你确认上传授权。\n\n"
+            "每次合成都会把台词与参考音频上传到所选服务，可能产生费用。服务商可能临时处理文件。"
+            "合成音频保存在本机，可在缓存页清理。关闭自动朗读不影响点唱和手动回放。"
+        ))
+        self.tts_consent = QCheckBox("允许语音合成上传台词和参考音频")
+        self.auto_read = QCheckBox("自动朗读文字回复")
+        voice.addWidget(self.tts_consent)
+        voice.addWidget(self.auto_read)
+        vform = QHBoxLayout()
+        vform.setSpacing(16)
+        vform.addWidget(QLabel("音量"))
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
-        vform.addWidget(self.volume, 3, 1)
+        vform.addWidget(self.volume, 1)
         self.volume_label = QLabel("80%")
-        vform.addWidget(self.volume_label, 3, 2)
-        layout.addWidget(voice_box)
+        vform.addWidget(self.volume_label)
+        voice.addLayout(vform)
         layout.addStretch(1)
         self.tabs.addTab(_scroll(page), "模型与朗读")
         self.auto_read.toggled.connect(self._toggle_auto_read)
@@ -201,16 +283,19 @@ class SettingsDialog(QDialog):
     def refresh_models(self) -> None:
         models = self.host.models or {}
         one = models.get("one_key") or {}
-        if not self.one_workspace.hasFocus():
-            self.one_workspace.setText(str(one.get("workspace_id") or ""))
+        for field in (self.one_workspace, self.tts_workspace):
+            if not field.hasFocus():
+                field.setText(str(one.get("workspace_id") or ""))
         purposes = models.get("purposes") or {}
+        configured = sum(bool(info.get("has_key")) for info in purposes.values())
+        self.one_status.setText(f"{configured} / {len(PURPOSES)} 项已保存密钥" if configured else "尚未保存密钥")
         for purpose, row in self._model_rows.items():
             spec = purpose_spec(purpose)
             info = purposes.get(purpose) or {}
             row["base"].setText(str(info.get("base_url") or ""))
             row["model"].setText(str(info.get("model") or ""))
             row["key"].clear()
-            row["key"].setPlaceholderText("已保存密钥（不回显，留空保持不变）" if info.get("has_key") else "未填写 API Key")
+            row["key"].setPlaceholderText("已保存密钥" if info.get("has_key") else "未填写 API Key")
             if not spec.base_url_editable and "provider" in row:
                 combo = row["provider"]
                 providers = [
@@ -238,7 +323,7 @@ class SettingsDialog(QDialog):
             if detail and info.get("verified") is False:
                 mark += f"（上次验证：{detail[:120]}）"
             row["status"].setText(mark)
-            row["status"].setStyleSheet(f"color: {color}; font-size: 12px;")
+            row["status"].setStyleSheet(f"color: {color}; font-size: 15px;")
             if purpose == "embedding" and "dimensions" in row:
                 extra = info.get("extra") or {}
                 try:
@@ -302,7 +387,7 @@ class SettingsDialog(QDialog):
             if provider:
                 fields["provider"] = provider
             if purpose == "tts":
-                fields["workspace_id"] = self.one_workspace.text().strip()
+                fields["workspace_id"] = self.tts_workspace.text().strip()
         if purpose == "embedding" and "dimensions" in row:
             fields["extra"] = {"dimensions": int(row["dimensions"].value())}
         return fields
@@ -396,21 +481,20 @@ class SettingsDialog(QDialog):
     def _build_preferences_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        title = QLabel("和天依的相处模式")
-        title.setStyleSheet(TITLE_STYLE)
-        layout.addWidget(title)
-        info = QLabel("你可以选择或直接输入。每项最多 400 字，保存后从下一次聊天、主动发言、动态回复或日记生成开始生效。")
-        info.setWordWrap(True)
-        info.setObjectName("hintLabel")
-        layout.addWidget(info)
+        layout.setSpacing(14)
+        prefs = self._section(layout, "和天依的相处模式", (
+            "关系和表达风格可以选择，也可以自由输入。称呼、性格特点和补充背景均可留空，每项最多 400 字。\n\n"
+            "保存后从下一次聊天、主动发言、动态回复或日记生成时生效。"
+        ))
         form = QFormLayout()
+        form.setSpacing(10)
         self.pref_relationship = QComboBox()
         self.pref_relationship.setEditable(True)
         self.pref_relationship.addItems(["", *RELATIONSHIP_PRESETS])
         self.pref_relationship.setCurrentText("")
         form.addRow("关系", self.pref_relationship)
         self.pref_address = QLineEdit()
-        self.pref_address.setPlaceholderText("希望天依怎样称呼你，可留空")
+        self.pref_address.setPlaceholderText("希望天依怎样称呼你")
         form.addRow("称呼", self.pref_address)
         self.pref_expression = QComboBox()
         self.pref_expression.setEditable(True)
@@ -421,20 +505,23 @@ class SettingsDialog(QDialog):
         self.pref_personality.setPlaceholderText("希望天依表现出的性格特点")
         form.addRow("性格特点", self.pref_personality)
         self.pref_background = QPlainTextEdit()
-        self.pref_background.setPlaceholderText("补充双方的相处背景（可留空）")
+        self.pref_background.setPlaceholderText("补充双方的相处背景")
         self.pref_background.setFixedHeight(90)
         form.addRow("补充背景", self.pref_background)
-        layout.addLayout(form)
+        prefs.addLayout(form)
         save_prefs = QPushButton("保存偏好")
         save_prefs.setStyleSheet(PRIMARY_BUTTON_STYLE)
         save_prefs.clicked.connect(self._save_preferences)
-        layout.addWidget(save_prefs, 0, Qt.AlignmentFlag.AlignLeft)
+        actions = QHBoxLayout()
         self.pref_status = QLabel("")
         self.pref_status.setObjectName("hintLabel")
-        layout.addWidget(self.pref_status)
+        actions.addWidget(self.pref_status, 1)
+        actions.addWidget(save_prefs)
+        prefs.addLayout(actions)
 
-        avatar_box = QGroupBox("用户头像")
-        row = QHBoxLayout(avatar_box)
+        avatar = self._section(layout, "用户头像", "选择本机图片后可拖动和缩放裁剪区域。取消裁剪会保留当前头像，也可以恢复默认头像。")
+        row = QHBoxLayout()
+        avatar.addLayout(row)
         self.avatar_preview = QLabel("未设置头像")
         self.avatar_preview.setFixedSize(84, 84)
         self.avatar_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -450,7 +537,6 @@ class SettingsDialog(QDialog):
         col.addStretch(1)
         row.addLayout(col)
         row.addStretch(1)
-        layout.addWidget(avatar_box)
         layout.addStretch(1)
         self.tabs.addTab(_scroll(page), "偏好与头像")
 
@@ -489,7 +575,7 @@ class SettingsDialog(QDialog):
         def done(payload):
             if payload and payload.get("ok"):
                 self.host.boot["preferences"] = payload.get("value") or patch
-                self.pref_status.setText("偏好已保存；下一次生成开始生效。")
+                self.pref_status.setText("偏好已保存")
             else:
                 self._error("保存失败", payload)
 
@@ -573,30 +659,24 @@ class SettingsDialog(QDialog):
     def _build_behaviour_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        proactive_box = QGroupBox("主动发言")
-        prow = QVBoxLayout(proactive_box)
-        self.proactive_check = QCheckBox("允许天依在沉默一段时间后主动找你聊天（默认开启）")
+        layout.setSpacing(14)
+        prow = self._section(layout, "主动发言", (
+            "开启后，天依可以在你沉默一段时间后主动聊天。主动发言使用聊天模型，可能产生费用。"
+            "驻留托盘时仍可能触发，但只提示，不出声。关闭后正常回复、动态互动和日记仍会独立运行。"
+        ))
+        self.proactive_check = QCheckBox("允许天依主动找我聊天")
         prow.addWidget(self.proactive_check)
-        pnote = QLabel("主动发言使用聊天模型，可能产生费用；驻留托盘时仍可能触发并只提示，不自动出声。关闭后正常回复、动态互动和日记仍独立工作。")
-        pnote.setWordWrap(True)
-        pnote.setObjectName("hintLabel")
-        prow.addWidget(pnote)
-        layout.addWidget(proactive_box)
         self.proactive_check.toggled.connect(self._toggle_proactive)
 
-        memory_box = QGroupBox("长期回忆（本地记忆正本 + 向量索引 + 关键词 + 重排）")
-        mlayout = QVBoxLayout(memory_box)
-        mnote = QLabel(MEMORY_HELP)
-        mnote.setWordWrap(True)
-        mnote.setObjectName("hintLabel")
-        mlayout.addWidget(mnote)
-        self.recall_check = QCheckBox("启用长期回忆（未建索引前仍明确显示不可用）")
+        mlayout = self._section(layout, "长期回忆", MEMORY_HELP)
+        self.recall_check = QCheckBox("启用长期回忆")
         mlayout.addWidget(self.recall_check)
         self.memory_status = QLabel("…")
         self.memory_status.setWordWrap(True)
         mlayout.addWidget(self.memory_status)
         self.memory_progress = QLabel("")
         self.memory_progress.setObjectName("hintLabel")
+        self.memory_progress.setWordWrap(True)
         mlayout.addWidget(self.memory_progress)
         mrow = QHBoxLayout()
         self.build_index_btn = QPushButton("建立/重建索引（可能计费）")
@@ -610,7 +690,6 @@ class SettingsDialog(QDialog):
         mrow.addWidget(self.memory_list_btn)
         mrow.addStretch(1)
         mlayout.addLayout(mrow)
-        layout.addWidget(memory_box)
         layout.addStretch(1)
         self.tabs.addTab(_scroll(page), "主动发言与长期回忆")
         self.recall_check.toggled.connect(self._toggle_recall)
@@ -628,26 +707,25 @@ class SettingsDialog(QDialog):
     def update_profile_availability(self) -> None:
         ready = self._profile_ready()
         for widget in (
-            getattr(self, "import_btn", None),
+
             getattr(self, "calls_btn", None),
             getattr(self, "choose_avatar_btn", None),
             getattr(self, "reset_avatar_btn", None),
         ):
             if widget is not None:
                 widget.setEnabled(ready)
+        self._refresh_archive()
         refresh_history = getattr(self, "refresh_history_btn", None)
         if refresh_history is not None:
             refresh_history.setEnabled(True)
             refresh_history.setText("刷新历史" if ready else "重试载入档案")
-            refresh_history.setToolTip(
-                "刷新本地历史（只读）：仅重新读取本机历史消息，不调用模型，不影响当前播放与输入草稿"
-                if ready
-                else "重新请求载入当前档案；载入成功后才恢复历史与聊天操作"
-            )
         self.update_memory_ui()
 
     def invalidate_callbacks(self) -> None:
         """档案切换或重新载入时作废在途界面回调，避免旧任务终态覆盖新状态。"""
+        self.one_key.clear()
+        self.one_workspace.clear()
+        self.tts_workspace.clear()
         self._callback_epoch += 1
         self._memory_action_seq += 1
         if self.memory_dialog is not None:
@@ -719,10 +797,10 @@ class SettingsDialog(QDialog):
             self.memory_progress.setText("上次建立已完成。")
         else:
             self.memory_progress.setText("")
+        self.memory_progress.setVisible(bool(self.memory_progress.text()))
         ready = self._profile_ready()
         self.cancel_index_btn.setEnabled(bool(live) and ready)
         self.build_index_btn.setEnabled(bool(state.get("enabled")) and not live and ready)
-        self.build_index_btn.setToolTip("" if state.get("enabled") else "请先勾选启用长期回忆")
         self.memory_list_btn.setEnabled(ready)
 
     def refresh_memory_status(self) -> None:
@@ -882,29 +960,24 @@ class SettingsDialog(QDialog):
     def _build_archive_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
+        layout.setSpacing(14)
+        il = self._section(layout, "导入原项目档案", (
+            "仅支持原项目第 2 版的完整归档（范围 all），可选择 ZIP 文件或目录。当前档案必须为空，只保存过模型配置仍可导入。"
+            "预览、取消或失败不占用机会。成功导入或恢复档案后，导入入口关闭。导入与预览不调用模型。"
+        ))
         self.archive_info = QLabel("…")
+        self.archive_info.setTextFormat(Qt.TextFormat.PlainText)
         self.archive_info.setWordWrap(True)
-        layout.addWidget(self.archive_info)
-        import_box = QGroupBox("原项目 v2 完整归档（一次性导入）")
-        il = QVBoxLayout(import_box)
-        inote = QLabel("只接受原项目第 2 版、范围 all 的完整 ZIP 或目录包，且当前档案必须为空（只保存过模型配置仍可导入）。预览、取消或失败不占用机会；成功导入或恢复过档案后入口关闭。导入与预览不调用模型。")
-        inote.setWordWrap(True)
-        inote.setObjectName("hintLabel")
-        il.addWidget(inote)
+        self.archive_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        il.addWidget(self.archive_info)
         self.import_btn = QPushButton("导入原项目完整包…")
         self.import_btn.clicked.connect(self.host.import_upstream_flow)
         il.addWidget(self.import_btn, 0, Qt.AlignmentFlag.AlignLeft)
-        self.calls_btn = QPushButton("查看旧通话记录（只读）…")
-        self.calls_btn.clicked.connect(self._open_call_records)
-        il.addWidget(self.calls_btn, 0, Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(import_box)
 
-        lite_box = QGroupBox("Lite 整档备份与恢复")
-        ll = QVBoxLayout(lite_box)
-        lnote = QLabel("备份包含聊天与轮次、记忆正本、动态及已读、头像、偏好与非敏感设置和关联媒体原件；不包含密钥、朗读缓存、索引、日志与随包资源。恢复前会校验与预览，确认后整档替换当前档案，不合并；恢复失败保留原档案。")
-        lnote.setWordWrap(True)
-        lnote.setObjectName("hintLabel")
-        ll.addWidget(lnote)
+        ll = self._section(layout, "整档备份与恢复", (
+            "备份包含聊天、记忆、动态及已读状态、头像、偏好、非敏感设置和关联媒体原件。密钥、朗读缓存、索引、日志与随包资源不在备份中。\n\n"
+            "恢复前会校验并预览。确认后整档替换当前档案，不合并。恢复失败时保留原档案。"
+        ))
         lrow = QHBoxLayout()
         backup_btn = QPushButton("创建整档备份…")
         backup_btn.clicked.connect(self.host.create_backup_flow)
@@ -914,22 +987,20 @@ class SettingsDialog(QDialog):
         lrow.addWidget(restore_btn)
         lrow.addStretch(1)
         ll.addLayout(lrow)
-        layout.addWidget(lite_box)
 
-        history_box = QGroupBox("本地历史")
-        hlayout = QVBoxLayout(history_box)
-        hnote = QLabel("从本机重新读取当前历史消息，不调用模型，也不会停止或改变正在播放的语音，也不会清空输入框草稿。")
-        hnote.setWordWrap(True)
-        hnote.setObjectName("hintLabel")
-        hlayout.addWidget(hnote)
+        hlayout = self._section(layout, "本地历史", (
+            "刷新会从本机重读当前档案的历史消息，不调用模型，不影响语音播放和输入草稿。"
+            "导入的旧通话记录可查看结果、时长和概要，不能回拨。载入档案失败时，可在这里重试。"
+        ))
         hrow = QHBoxLayout()
         self.refresh_history_btn = QPushButton("刷新历史")
-        self.refresh_history_btn.setToolTip("刷新本地历史（只读）：仅重新读取本机历史消息，不调用模型，不影响当前播放与输入草稿")
         self.refresh_history_btn.clicked.connect(self._refresh_history)
         hrow.addWidget(self.refresh_history_btn)
+        self.calls_btn = QPushButton("查看旧通话记录")
+        self.calls_btn.clicked.connect(self._open_call_records)
+        hrow.addWidget(self.calls_btn)
         hrow.addStretch(1)
         hlayout.addLayout(hrow)
-        layout.addWidget(history_box)
         layout.addStretch(1)
         self.tabs.addTab(_scroll(page), "档案与备份")
 
@@ -961,42 +1032,44 @@ class SettingsDialog(QDialog):
             f"当前档案：{profile.get('version', '')}\n位置：{paths.get('profile', '')}\n"
             f"原项目导入入口：{'仍可用（档案为空）' if available else '已关闭（已导入/恢复过或已有个人数据）'}"
         )
-        self.import_btn.setEnabled(available)
+        self.import_btn.setEnabled(available and self._profile_ready())
 
     # ================================================================== 缓存与说明
     def _build_cache_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        cache_box = QGroupBox("缓存管理")
-        cl = QHBoxLayout(cache_box)
+        layout.setSpacing(14)
+        cache = self._section(layout, "朗读缓存", (
+            "清理只会删除合成的朗读音频，清理后无法重播这些回复。原图、语音原件、头像、聊天、记忆和索引都会保留。"
+        ))
+        cl = QHBoxLayout()
+        cache.addLayout(cl)
         self.cache_label = QLabel("正在统计…")
         cl.addWidget(self.cache_label)
         cl.addStretch(1)
         clear_btn = QPushButton("清理朗读缓存")
         clear_btn.clicked.connect(self._clear_cache)
         cl.addWidget(clear_btn)
-        layout.addWidget(cache_box)
-        note = QLabel("可清理的缓存只包含朗读合成音频；原图、语音原件、头像、聊天、记忆正本、索引都不在清理范围，清除朗读缓存不会损坏原件。")
-        note.setWordWrap(True)
-        note.setObjectName("hintLabel")
-        layout.addWidget(note)
-        help_box = QGroupBox("使用说明")
-        hl = QVBoxLayout(help_box)
-        help_text = QLabel(
-            "1. 首次使用：解压程序后双击启动，可选择空白起步、导入原项目 v2 完整包或恢复 Lite 备份。没有模型密钥也能进入设置和管理数据。\n"
-            "2. 模型：推荐在设置→模型与朗读使用百炼一键配置（可按需填写业务空间编号）；也可以逐项手动填写。保存不等于验证；验证会发包并可能计费。密钥仅用 Windows DPAPI 加密保存在本机，换服务地址不会带出旧密钥。\n"
-            "3. 聊天：文字直接发送；选图后立即作为一条图片消息发送，图片理解完成后再一起回答。新消息后等待约 1 秒，持续输入延至最后一次打字后约 10 秒；选图最长等待约 60 秒。首段正式显示前新输入可取消未交付生成；首段显示后不能撤销。逐段显示，实际播放完成后才显示下一段，播报失败会保留文字并提示。\n"
-            "4. 朗读与点唱：首次开启语音合成会上传参考音频和台词并可能计费。关闭自动朗读不影响点唱、触摸预制音与历史语音回放。歌曲为随包固定曲库，缺少片段时不能唱，也不学习、不下载。\n"
-            "5. 主动发言/动态/日记：关闭程序窗口默认驻留托盘并静音，驻留期间仍可能调用模型（只提示不出声）。动态约每 4 分钟检查一次；私密日记按北京时间 22 点且当天正式消息满 50 条尝试一次，未写成仅次日启动/跨零点补试一次，日记不可评论。\n"
-            "6. 数据位置：安装根目录下 data/current 指向当前档案，档案在 data/profiles/<版本>/；密钥在 data/secrets；索引与缓存分别在 data/indexes、data/cache；日志在 data/logs。程序不开启任何本地服务端口，不含录音、实时通话、登录或账号入口；导入的旧通话可只读查阅。\n"
-            "7. 模型数据去向：聊天/功能/图片/嵌入/重排/TTS 只会发给你所配置的对应服务；导入、预览、查看旧记录与本地播放不调用模型。导入与恢复只使用本地文件。程序不提供自动学习、自动下载、外部采集或自动更新。"
+        layout.addStretch(1)
+        self.tabs.addTab(_scroll(page), "缓存")
+
+    def _build_help_tab(self) -> None:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setSpacing(14)
+        topics = (
+            ("首次使用", "首次启动可创建空白档案、导入原项目第 2 版完整包或恢复 Lite 备份。无需登录，未配置模型也能管理数据。"),
+            ("模型和密钥", "在模型与朗读页选择百炼 OneKey 或详细配置。密钥由 Windows 加密保存在本机。更换服务地址不会带出旧密钥。保存不代表验证通过，验证会发出真实请求并可能计费。"),
+            ("聊天与图片", "按回车发送，Shift + 回车换行。选图后立即发送图片，天依理解图片后再答复。\n\n新消息后通常等待约 1 秒。持续输入时会等到最后一次打字后约 10 秒，选图时最多等待约 60 秒。首段显示前，新输入可以取消尚未交付的生成。回复逐段显示，播报失败时保留文字并提示。"),
+            ("朗读与点唱", "启用语音合成后，合成服务会收到台词与参考音频，可能计费。关闭自动朗读不影响点唱、触摸预制音和语音回放。歌曲来自随包曲库，缺少片段时无法演唱。"),
+            ("动态、日记与托盘", "动态约每 4 分钟检查一次。私密日记按北京时间 22 点、当天正式消息满 50 条时尝试生成，未写成仅次日启动或跨零点补试一次。日记不可评论。\n\n关闭窗口默认驻留托盘并静音，期间仍可能调用模型。"),
+            ("本机数据位置", "安装目录下的 data/current 指向当前档案。档案在 data/profiles，密钥在 data/secrets，索引在 data/indexes，缓存和日志分别在 data/cache 和 data/logs。\n\n程序不开启本地服务端口，不提供录音或实时通话。导入的旧通话可以只读查阅。"),
+            ("数据发送范围", "模型请求只发送到各用途配置的服务。导入、恢复、预览、查看旧记录和本地播放不调用模型。程序不自动学习、下载、采集外部数据或更新。"),
         )
-        help_text.setWordWrap(True)
-        help_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        help_text.setObjectName("helpLabel")
-        hl.addWidget(help_text)
-        layout.addWidget(help_box, 1)
-        self.tabs.addTab(_scroll(page), "缓存与使用说明")
+        for title, text in topics:
+            self._section(layout, title, text)
+        layout.addStretch(1)
+        self.tabs.addTab(_scroll(page), "使用说明")
 
     def refresh_cache(self) -> None:
         if not self._profile_ready():
@@ -1029,7 +1102,6 @@ class SettingsDialog(QDialog):
         self.refresh_models()
         self._refresh_preferences()
         self._refresh_behaviour()
-        self._refresh_archive()
         self.refresh_cache()
         self.update_profile_availability()
 

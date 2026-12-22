@@ -113,7 +113,7 @@ def test_bootstrap_failure_disables_actions_and_retry_recovers_new_profile(windo
     boot_c = engine.take("bootstrap")
     assert window.profile_ready is False
     assert window.applied_profile_version == "B"
-    for widget in (window.send_btn, window.input, window.image_btn, window.calls_action, window.moments_btn):
+    for widget in (window.send_btn, window.input, window.image_btn, settings.calls_btn, window.moments_btn):
         assert not widget.isEnabled()
     window.input.setPlainText("失败草稿")
     engine.calls.clear()
