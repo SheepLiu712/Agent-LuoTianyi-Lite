@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import sys
-import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -512,12 +511,9 @@ class MainWindow(QMainWindow):
         self.audio.progress.connect(self._on_audio_progress)
         self.events_count = 0
         self._build_ui()
+        self.audio.mouth_level.connect(self.stage.live.set_mouth)
         self._build_tray()
         self._connect_engine()
-        self._mouth_timer = QTimer(self)
-        self._mouth_timer.setInterval(80)
-        self._mouth_timer.timeout.connect(self._tick_playback)
-        self._mouth_timer.start()
         self._speech_timer = QTimer(self)
         self._speech_timer.setSingleShot(True)
         self._speech_timer.timeout.connect(self.stage.speech.hide)
@@ -970,7 +966,7 @@ class MainWindow(QMainWindow):
         self.current_play_event = dict(event)
         kind = str(event.get("kind") or "say")
         expression = str(event.get("expression") or "")
-        if expression:
+        if expression and kind != "touch":
             self.stage.live.set_expression(expression)
         if kind == "sing":
             self._lyric_text = ""
@@ -1177,16 +1173,6 @@ class MainWindow(QMainWindow):
             self._lyric_text = found
             self.stage.show_lyric(found)
 
-    def _tick_playback(self) -> None:
-        if self.audio.is_playing:
-            phase = time.monotonic()
-            kind = str((self.current_play_event or {}).get("kind") or "")
-            base = 0.18 if kind == "sing" else 0.1
-            amp = 0.62 if kind == "sing" else 0.72
-            self.stage.live.set_mouth(base + amp * abs(__import__("math").sin(phase * 12.0)))
-        else:
-            self.stage.live.set_mouth(0.0)
-
     def play_local_voice(self, path: str, media_id: str = "") -> None:
         if self.audio.is_playing and str((self.current_play_event or {}).get("kind") or "") in {"say", "sing"}:
             self.set_status("正在播放天依的回复，请稍后再回放历史语音。")
@@ -1199,8 +1185,6 @@ class MainWindow(QMainWindow):
         def done(payload: dict[str, Any]) -> None:
             if payload and payload.get("ok"):
                 value = payload.get("value") or {}
-                if value.get("expression"):
-                    self.stage.live.set_expression(str(value.get("expression")))
                 if not value.get("sound"):
                     self.set_status("天依听到了你的触摸（当前不出声）。")
 

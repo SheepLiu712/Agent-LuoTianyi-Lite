@@ -88,6 +88,7 @@ class FakeStage(QWidget):
 
 
 class FakeAudio(QObject):
+    mouth_level = Signal(float)
     finished = Signal(str, str)
     progress = Signal(str, int, int)
 
@@ -289,7 +290,6 @@ def window_factory(qt_app, monkeypatch, tmp_path):
     yield _make
     for win in windows:
         win._quitting = True
-        win._mouth_timer.stop()
         win._speech_timer.stop()
         win.audio.shutdown()
         win.hide()

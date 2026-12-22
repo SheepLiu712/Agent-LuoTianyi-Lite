@@ -146,7 +146,7 @@ async def test_stop_playback_and_tray_keep_text_but_silence_remaining_audio(path
         assert any(e["type"] == "tray_notify" for e in playback2.events)
         # 托盘触摸只做视觉反馈，不出声；回到前台空闲触摸触发预制音频播放事件
         touch_tray = await core.touch("头")
-        assert touch_tray["sound"] is False and touch_tray["expression"] == "moemoe"
+        assert touch_tray["sound"] is False
         assert any(e["type"] == "avatar.expression" for e in playback2.events)
         assert not any(e["type"] == "play" and e.get("kind") == "touch" for e in playback2.events)
         await core.set_window_state("foreground")
@@ -155,6 +155,28 @@ async def test_stop_playback_and_tray_keep_text_but_silence_remaining_audio(path
         touch_ok = await core.touch("手")
         assert touch_ok["sound"] is True
         await wait_until(lambda: any(e["type"] == "play" and e.get("kind") == "touch" for e in playback2.events))
+    finally:
+        await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_same_touch_uses_full_voice_catalog_with_matching_expression_without_key(paths, backend, monkeypatch):
+    core = make_core(paths, backend)
+    try:
+        await core.start()
+        playback = AutoPlayback(core, status=lambda _: None)
+        manifest = json.loads((paths.resources / "prepared_speech/manifest.json").read_text(encoding="utf-8"))
+        expected = {item["audio_path"]: item["expression"] for item in manifest}
+        # 固定抽样顺序，确保即使连续点击同一个部位也能听到清单中的每条语音。
+        choices = iter(range(len(expected)))
+        monkeypatch.setattr("agentluo_lite.touch.choice", lambda pool: pool[next(choices)])
+        for _ in expected:
+            assert (await core.touch("头"))["sound"]
+        await wait_until(lambda: len(playback.plays) == len(expected))
+        assert {Path(event["audio_path"]).name: event["expression"] for event in playback.plays} == expected
+        faces = [e["expression_id"] for e in playback.events if e["type"] == "avatar.expression"]
+        assert faces == [event["expression"] for event in playback.plays]
+        assert not backend.requests
     finally:
         await core.shutdown()
 

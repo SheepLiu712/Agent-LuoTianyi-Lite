@@ -1,36 +1,28 @@
 from __future__ import annotations
 
-import logging
+import json
 from pathlib import Path
+from random import choice
 from typing import Any
-
-log = logging.getLogger(__name__)
-
-AREA_TOUCH = {
-    "头": ("touch_voice1", "moemoe"),
-    "手": ("touch_voice5", "like"),
-    "身体": ("touch_voice4", "ease"),
-    "腿": ("touch_voice7", "ease"),
-}
-DEFAULT_TOUCH = ("touch_voice2", "normal")
 
 
 class TouchService:
-    """Live2D 触摸反馈：预制语音 + 表情；已有声音播放时只做视觉反馈。"""
+    """按随包清单随机选择配套的触摸语音和表情，与触摸部位无关。"""
 
     def __init__(self, resources_dir: Path) -> None:
-        self.resources = Path(resources_dir)
-        self.speech_dir = self.resources / "prepared_speech"
-        self._audio: dict[str, Path] = {}
-        for path in self.speech_dir.glob("touch_voice*.wav"):
-            self._audio[path.stem] = path
+        folder = Path(resources_dir) / "prepared_speech"
+        entries = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        self._reactions = [
+            (folder / item["audio_path"], item["expression"])
+            for item in entries if item["name"].startswith("touch_voice")
+        ]
+        if not self._reactions:
+            raise ValueError("触摸语音清单为空")
 
     def react(self, area: str) -> dict[str, Any]:
-        name, expression = AREA_TOUCH.get(area, DEFAULT_TOUCH)
-        audio = self._audio.get(name) or next(iter(self._audio.values()), None)
+        path, expression = choice(self._reactions)
         return {
             "area": area or "default",
             "expression": expression,
-            "audio_path": str(audio) if audio is not None else "",
+            "audio_path": str(path) if path.is_file() else "",
         }
-

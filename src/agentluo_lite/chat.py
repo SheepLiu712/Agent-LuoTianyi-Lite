@@ -491,15 +491,16 @@ class ChatService:
 
     async def touch(self, area: str) -> dict[str, Any]:
         reaction = self.touch_service.react(area)
-        await self._emit("avatar.expression", expression=reaction["expression"], expression_id=self._expression_map.get(reaction["expression"], "normal"))
+        await self._emit("avatar.expression", expression=reaction["expression"], expression_id=reaction["expression"])
         audio_busy = self._current is not None and self._current.current_play_id is not None
-        if not self._tray and not audio_busy and not self._exiting and reaction.get("audio_path"):
+        sound = not self._tray and not audio_busy and not self._exiting and bool(reaction["audio_path"])
+        if sound:
             play_id = str(uuid.uuid4())
             await self._emit(
                 "play", play_id=play_id, message_id=None, kind="touch", audio_path=reaction["audio_path"],
                 duration_ms=0, lines=[], expression=reaction["expression"],
             )
-        return {"ok": True, "area": area, "expression": reaction["expression"], "sound": not self._tray and not audio_busy}
+        return {"ok": True, "area": area, "expression": reaction["expression"], "sound": sound}
 
     def set_proactive_enabled(self, enabled: bool) -> None:
         if not enabled:
