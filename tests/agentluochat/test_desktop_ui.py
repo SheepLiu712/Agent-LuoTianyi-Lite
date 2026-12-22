@@ -264,7 +264,9 @@ def window_factory(qt_app, monkeypatch, tmp_path):
     monkeypatch.setattr(main_window_module, "AudioController", FakeAudio)
     windows: list[MainWindow] = []
 
-    def _make(boot: dict[str, Any] | None = None, *, show: bool = False) -> tuple[MainWindow, FakeEngine]:
+    def _make(
+        boot: dict[str, Any] | None = None, *, show: bool = False, ui_state_path: Path | None = None,
+    ) -> tuple[MainWindow, FakeEngine]:
         engine = FakeEngine()
         root = tmp_path / f"install-{len(windows)}"
         root.mkdir()
@@ -274,7 +276,7 @@ def window_factory(qt_app, monkeypatch, tmp_path):
             engine,
             root,
             resources,
-            ui_state_path=tmp_path / f"ui-{len(windows)}.ini",
+            ui_state_path=ui_state_path or tmp_path / f"ui-{len(windows)}.ini",
             smoke_mode=True,
         )
         windows.append(win)
@@ -1263,6 +1265,55 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     assert window.profile_ready is False
     memory_dialog.hide()
     memory_dialog.deleteLater()
+
+
+def test_close_choice_persists_and_exits_without_entering_tray(window_factory, qt_app, tmp_path, monkeypatch):
+    state = tmp_path / "ui_state.ini"
+    window, engine = window_factory(show=True, ui_state_path=state)
+    settings = _open_settings(window, qt_app)
+    assert settings.close_action.currentText() == "驻留系统托盘"
+    settings.close_action.setCurrentText("退出程序")
+    settings.close()
+    assert window.isVisible() and not engine.shutdown_requested
+    window.hide()
+
+    restored, worker = window_factory(make_boot(profile_version="another"), show=True, ui_state_path=state)
+    assert _open_settings(restored, qt_app).close_action.currentText() == "退出程序"
+    restored.settings_dialog.close()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: pytest.fail("直接退出不应询问托盘状态"))
+    restored.tray = None
+    restored.close()
+    _pump(qt_app)
+    assert worker.shutdown_requested
+    assert not restored.isVisible()
+    assert ("shutdown", None) in restored.audio.actions
+    assert not any(c["args"] == ("tray",) for c in worker.pending("set_window_state"))
+
+
+def test_tray_unavailable_can_cancel_close(window_factory, qt_app, monkeypatch):
+    window, engine = window_factory(show=True)
+    window.tray = None
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    window.close()
+    _pump(qt_app)
+    assert window.isVisible() and not engine.shutdown_requested
+
+
+def test_close_choice_can_switch_back_to_tray(window_factory, qt_app):
+    window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    settings.close_action.setCurrentText("退出程序")
+    settings.close_action.setCurrentText("驻留系统托盘")
+    settings.close()
+    window.tray = object()
+    window._tray_hint_shown = True
+    engine.calls.clear()
+    window.close()
+    _pump(qt_app)
+    assert not window.isVisible() and not engine.shutdown_requested
+    assert engine.take("set_window_state")["args"] == ("tray",)
+    window.show_main()
+    assert window.isVisible()
 
 
 def test_hidden_tray_profile_switch_mutes_new_core_and_foreground_resets(window_factory, qt_app) -> None:
