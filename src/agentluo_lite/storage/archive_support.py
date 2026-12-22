@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..settings_schema import MAX_PREFERENCE_LENGTH
 from ..timeutil import BEIJING, get_zone, now_iso, parse_iso
 
 MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
@@ -232,9 +233,21 @@ def _load_meta(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def import_preferences(prefs: dict[str, Any]) -> dict[str, str]:
+    return {
+        "relationship": _pref(prefs, "relationship"),
+        "address": _pref(prefs, "address", "nickname"),
+        "expression": _pref(prefs, "expression", "speaking_style"),
+        "personality": _pref(prefs, "personality", "#sym:personality_text"),
+        "background": _pref(prefs, "background", "custom_context"),
+    }
+
+
 def _pref(prefs: dict[str, Any], *names: str) -> str:
     for name in names:
         value = prefs.get(name)
         if isinstance(value, str) and value.strip():
-            return value.strip()[:400]
+            if len(value.strip()) > MAX_PREFERENCE_LENGTH:
+                raise ArchiveError(f"原档偏好 {name} 超过 {MAX_PREFERENCE_LENGTH} 字，请缩短后再导入。")
+            return value.strip()
     return ""
