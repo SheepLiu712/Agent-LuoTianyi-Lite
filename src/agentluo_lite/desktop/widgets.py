@@ -6,12 +6,14 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
+
+from .styles import TOOL_BUTTON_STYLE
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +34,7 @@ class ClickableImage(QLabel):
         self.setPixmap(pixmap)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("点击查看原图")
-        self.setStyleSheet("border: 1px solid #e6d3dd; border-radius: 8px; padding: 2px; background: #ffffff;")
+        self.setStyleSheet("border: 1px solid #DBE7F0; border-radius: 8px; padding: 2px; background: #ffffff;")
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -88,7 +90,7 @@ class AvatarBadge(QLabel):
         pix = pix.scaled(34, 34, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
         self.setPixmap(pix)
         self.setStyleSheet(f"border-radius: 17px; background: {self._background};")
-        self.setMask(pix.mask())
+        self.setMask(QRegion(self.rect(), QRegion.RegionType.Ellipse))
 
 
 class MessageBubble(QWidget):
@@ -99,51 +101,73 @@ class MessageBubble(QWidget):
         super().__init__(parent)
         self.message_id = str(view.get("id") or "")
         self.role = str(view.get("role") or "assistant")
-        self._user_avatar = user_avatar
         self._outer = QHBoxLayout(self)
-        self._outer.setContentsMargins(6, 4, 6, 4)
-        self._outer.setSpacing(8)
-        self._avatar = AvatarBadge("依" if self.role != "user" else "你", background="#f4a6c8" if self.role != "user" else "#8bbfe8")
-        if self.role == "user" and self._user_avatar:
-            self._avatar.set_image(self._user_avatar)
+        self._outer.setContentsMargins(10, 5, 10, 5)
+        self._outer.setSpacing(6)
+        self._avatar = AvatarBadge("你", background="#DBE7F0", parent=self)
+        self._avatar.hide()
         self._bubble = QFrame()
         self._bubble.setObjectName("bubble")
-        self._bubble.setMaximumWidth(600)
         self._bubble.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self._body = QVBoxLayout(self._bubble)
-        self._body.setContentsMargins(12, 8, 12, 8)
+        self._body.setContentsMargins(10, 8, 10, 8)
         self._body.setSpacing(4)
-        self._header = QLabel()
-        self._header.setStyleSheet("color: #a28395; font-size: 11px;")
-        self._text = QLabel()
-        self._text.setWordWrap(True)
-        self._text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self._text.setStyleSheet("color: #413442; font-size: 14px;")
-        self._image_holder = QHBoxLayout()
-        self._badges = QLabel()
-        self._badges.setWordWrap(True)
-        self._badges.setStyleSheet("color: #b06586; font-size: 11px;")
-        self._extra = QHBoxLayout()
-        if self.role == "user":
-            self._bubble.setStyleSheet(
-                "#bubble { background: #eaf5ff; border: 1px solid #c4e0f7; border-radius: 12px; }"
-            )
+        user = self.role == "user"
+        self._background = "#FFFFFF" if user else "#66CCFF"
+        self._foreground = "#1F3340" if user else "#FFFFFF"
+        self._bubble.setStyleSheet(
+            f"#bubble {{ background: {self._background}; border: none; border-radius: 8px; }}"
+            f"#bubble QLabel {{ background: transparent; color: {self._foreground}; font-size: 16px; }}"
+        )
+        self.play = QPushButton(self)
+        self.play.setFixedSize(24, 24)
+        self.play.setIconSize(QSize(24, 24))
+        self.play.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.play.setStyleSheet(TOOL_BUTTON_STYLE)
+        self.play.clicked.connect(lambda: self.voice_play.emit(self._voice_path, self.message_id))
+        self._voice_path = ""
+        self.set_playing(False)
+        if user:
             self._outer.addStretch(1)
+            self._outer.addWidget(self.play)
             self._outer.addWidget(self._bubble)
             self._outer.addWidget(self._avatar, 0, Qt.AlignmentFlag.AlignTop)
+            self.set_user_avatar(user_avatar)
         else:
-            self._bubble.setStyleSheet(
-                "#bubble { background: #fff9fc; border: 1px solid #f1d2e1; border-radius: 12px; }"
-            )
-            self._outer.addWidget(self._avatar, 0, Qt.AlignmentFlag.AlignTop)
             self._outer.addWidget(self._bubble)
+            self._outer.addWidget(self.play)
             self._outer.addStretch(1)
         self.update_view(view)
 
+    def set_playing(self, playing: bool) -> None:
+        label = "停止回放" if playing else "回放语音"
+        self.play.setAccessibleName(label)
+        self.play.setToolTip(label)
+        self.play.setIcon(QIcon("gui:stop_agent_msg.png" if playing else "gui:play_agent_msg.png"))
+
     def set_user_avatar(self, path: str) -> None:
-        self._user_avatar = path
         if self.role == "user":
             self._avatar.set_image(path)
+            self._avatar.setVisible(bool(path))
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_bubble()
+
+    def _fit_bubble(self) -> None:
+        limit = max(120, int(self.width() * 0.6))
+        width = 50
+        for label in self._bubble.findChildren(QLabel):
+            label.ensurePolished()
+            if label.text():
+                fm = label.fontMetrics()
+                width = max(width, max(fm.horizontalAdvance(line) for line in label.text().split("\n")) + 23)
+            else:
+                width = max(width, label.sizeHint().width() + 20)
+        self._bubble.setFixedWidth(min(limit, width))
+        self._body.invalidate()
+        height = self._body.totalHeightForWidth(self._bubble.width())
+        self.setFixedHeight(max(36, height, self._body.minimumSize().height()) + 10)
 
     def _clear(self) -> None:
         while self._body.count():
@@ -168,14 +192,9 @@ class MessageBubble(QWidget):
 
     def update_view(self, view: dict[str, Any]) -> None:
         self._clear()
-        role = str(view.get("role") or self.role)
-        name = "洛天依" if role != "user" else "你"
-        header = f"{name} · {ui_time(view)}"
-        if view.get("read_only"):
-            header += " · 旧记录"
-        header_label = QLabel(header)
-        header_label.setStyleSheet("color: #a28395; font-size: 11px;")
-        self._body.addWidget(header_label)
+        self._voice_path = ""
+        self.play.hide()
+        self.setToolTip(ui_time(view))
         kind = str(view.get("kind") or "text")
         content = str(view.get("content") or "")
         meta = view.get("meta") if isinstance(view.get("meta"), dict) else {}
@@ -188,7 +207,7 @@ class MessageBubble(QWidget):
             text_label = QLabel(content)
             text_label.setWordWrap(True)
             text_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            text_label.setStyleSheet("color: #413442; font-size: 14px;")
+            text_label.setTextFormat(Qt.TextFormat.PlainText)
             self._body.addWidget(text_label)
             if media and media.get("kind") == "image":
                 self._add_media_image(media, "")
@@ -207,23 +226,24 @@ class MessageBubble(QWidget):
         if badge_parts:
             badges = QLabel(" · ".join(badge_parts))
             badges.setWordWrap(True)
-            badges.setStyleSheet("color: #b06586; font-size: 11px;")
+            badges.setStyleSheet("font-size: 12px; color: #304553;")
             self._body.addWidget(badges)
+        self._fit_bubble()
 
     def _add_media_image(self, media: dict[str, Any] | None, fallback_text: str) -> None:
         if not media or not media.get("available"):
             label = QLabel("[图片原件缺失，无法预览]")
-            label.setStyleSheet("color: #9a8794; font-size: 13px;")
+            label.setStyleSheet("color: #526470; font-size: 13px;")
             self._body.addWidget(label)
             return
         path = str(media.get("path") or "")
         pix = QPixmap(path)
         if pix.isNull():
             label = QLabel("[图片]（当前无法预览）")
-            label.setStyleSheet("color: #9a8794; font-size: 13px;")
+            label.setStyleSheet("color: #526470; font-size: 13px;")
             self._body.addWidget(label)
             return
-        pix = pix.scaled(260, 200, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        pix = pix.scaled(250, 250, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         img = ClickableImage(path, pix)
         img.clicked.connect(self.image_clicked.emit)
         row = QHBoxLayout()
@@ -234,20 +254,15 @@ class MessageBubble(QWidget):
     def _add_voice(self, content: str, media: dict[str, Any] | None) -> None:
         label = QLabel(content or "[语音消息]")
         label.setWordWrap(True)
-        label.setStyleSheet("color: #413442; font-size: 14px;")
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setTextFormat(Qt.TextFormat.PlainText)
         self._body.addWidget(label)
         if media and media.get("available") and media.get("path"):
-            button = QPushButton("▶ 回放语音")
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setFixedHeight(28)
-            button.clicked.connect(lambda _=False, p=str(media["path"]): self.voice_play.emit(p, str(media.get("id") or "")))
-            row = QHBoxLayout()
-            row.addWidget(button)
-            row.addStretch(1)
-            self._body.addLayout(row)
+            self._voice_path = str(media["path"])
+            self.play.show()
         else:
             missing = QLabel("语音原件缺失，无法回放")
-            missing.setStyleSheet("color: #9a8794; font-size: 12px;")
+            missing.setStyleSheet("color: #526470; font-size: 12px;")
             self._body.addWidget(missing)
 
 
@@ -263,7 +278,7 @@ class HistoryList(QScrollArea):
         self._container.setObjectName("historyContainer")
         self._layout = QVBoxLayout(self._container)
         self._layout.setContentsMargins(10, 8, 10, 8)
-        self._layout.setSpacing(4)
+        self._layout.setSpacing(0)
         self._older_btn = QPushButton("加载更早消息")
         self._older_btn.clicked.connect(self.load_older.emit)
         self._older_btn.setVisible(False)
@@ -411,6 +426,10 @@ class HistoryList(QScrollArea):
 
     def _open_image(self, path: str) -> None:
         ImagePreviewDialog(path, self.window()).exec()
+
+    def set_playing(self, mid: str, playing: bool) -> None:
+        if mid in self._widgets:
+            self._widgets[mid].set_playing(playing)
 
     def voice_requested(self, path: str, media_id: str) -> None:
         handler = getattr(self.window(), "play_local_voice", None)

@@ -290,7 +290,6 @@ def window_factory(qt_app, monkeypatch, tmp_path):
     for win in windows:
         win._quitting = True
         win._mouth_timer.stop()
-        win._speech_timer.stop()
         win.audio.shutdown()
         win.hide()
         win.deleteLater()
@@ -445,7 +444,7 @@ def test_load_older_uses_before_seq_and_merges_without_reset(window_factory, qt_
 def test_call_records_readonly_result_separate_and_fenced_pagination(window_factory, qt_app) -> None:
     window, engine = window_factory(show=True)
     engine.calls.clear()
-    window.calls_btn.click()
+    window.calls_action.trigger()
     _pump(qt_app)
     dialog = window.call_records_dialog
     assert dialog is not None
@@ -1177,7 +1176,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     pending_moments = engine.pending("moments_list")
     assert len(pending_moments) >= 2
     moments_req = pending_moments[-1]
-    window.calls_btn.click()
+    window.calls_action.trigger()
     _pump(qt_app)
     call_dialog = window.call_records_dialog
     assert call_dialog is not None
@@ -1210,7 +1209,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     )
     _pump(qt_app)
     assert engine.calls == []
-    assert "9" not in window.moments_btn.text()
+    assert "9" not in window.moments_btn.accessibleName()
     assert moments._posts == []
     assert call_dialog.cards == []
 
@@ -1248,7 +1247,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     memory_dialog._delete()
     _pump(qt_app)
     assert not any(call["method"] == "delete_memory" for call in engine.calls)
-    window.calls_btn.click()
+    window.calls_action.trigger()
     window.open_moments()
     _pump(qt_app)
     assert not any(call["method"] in {"call_records", "moments_list", "mark_read"} for call in engine.calls)
@@ -1322,7 +1321,7 @@ def test_hidden_tray_profile_switch_mutes_new_core_and_foreground_resets(window_
 
 def test_call_records_plain_text_and_bounded_strings(window_factory, qt_app) -> None:
     window, engine = window_factory(show=True)
-    window.calls_btn.click()
+    window.calls_action.trigger()
     _pump(qt_app)
     dialog = window.call_records_dialog
     assert dialog is not None
@@ -1562,3 +1561,52 @@ def test_native_show_window_restores_hidden_tray_window_with_core_tray_reset(tmp
     )
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
     assert "NATIVE_ACTIVATION_OK" in result.stdout
+
+
+def test_toolbar_preserves_draft_and_controls_volume_and_settings(window_factory, qt_app):
+    window, engine = window_factory(show=True)
+    assert not window.send_btn.isEnabled()
+    window.input.setPlainText("  ")
+    assert not window.send_btn.isEnabled()
+    window.input.setPlainText("这条消息还没发")
+    assert window.send_btn.isEnabled()
+    window.volume_btn.click()
+    window.volume_slider.setSliderDown(True)
+    window.volume_slider.setValue(42)
+    assert window.audio.volume == 0.42
+    assert not engine.pending("set_volume")
+    window.volume_slider.setSliderDown(False)
+    assert engine.take("set_volume")["args"] == (0.42,)
+    window.volume_popup.hide()
+    window.settings_btn.click()
+    next(action for action in window.settings_menu.actions() if action.text() == "相处模式设置").trigger()
+    window.settings_menu.hide()
+    _pump(qt_app)
+    assert window.settings_dialog.pref_relationship.isVisible()
+    window.settings_dialog.close()
+    window.send_btn.click()
+    assert engine.take("send_text")["args"] == ("这条消息还没发",)
+    assert not window.send_btn.isEnabled()
+
+
+def test_moment_editor_keeps_multiline_draft_until_published(window_factory, qt_app):
+    from PySide6.QtWidgets import QPushButton
+
+    window, engine = window_factory(show=True)
+    window.moments_btn.click()
+    _pump(qt_app)
+    moments = window.moments_dialog
+    compose = next(b for b in moments.findChildren(QPushButton) if b.text() == "发布动态")
+    compose.click()
+    assert moments.editor.isVisible()
+    moments.new_post.setPlainText("今天练了琴\n明天再继续")
+    moments.editor.reject()
+    compose.click()
+    moments.publish_btn.click()
+    post = engine.take("publish_post")
+    assert post["args"] == ("今天练了琴\n明天再继续",)
+    assert not moments.publish_btn.isEnabled()
+    engine.respond(post, value={"id": "new-post"})
+    _pump(qt_app)
+    assert not moments.editor.isVisible()
+    assert not moments.new_post.toPlainText()

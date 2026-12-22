@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from ..model_registry import PURPOSES, purpose_spec
 from ..settings import RELATIONSHIP_PRESETS
 from .avatar_crop_dialog import AvatarCropDialog, AvatarImageError, load_avatar_image
+from .styles import PRIMARY_BUTTON_STYLE, TITLE_STYLE
 from .view_state import memory_live, normalize_memory_state
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ def _scroll(widget: QWidget) -> QScrollArea:
     area = QScrollArea()
     area.setWidgetResizable(True)
     area.setWidget(widget)
+    widget.setAutoFillBackground(False)
     area.setFrameShape(QFrame.Shape.NoFrame)
     return area
 
@@ -96,6 +98,7 @@ class SettingsDialog(QDialog):
         self.one_key.setPlaceholderText("输入后会加密保存在本机，界面不回显")
         form.addWidget(self.one_key, 0, 3)
         save_one = QPushButton("保存一键配置")
+        save_one.setStyleSheet(PRIMARY_BUTTON_STYLE)
         save_one.clicked.connect(self._save_one_key)
         form.addWidget(save_one, 0, 4)
         one_note = QLabel("一键配置会按默认模型覆盖六类用途的服务地址与模型名，并共用这把密钥；已保存的旧验证状态会清空。")
@@ -130,7 +133,7 @@ class SettingsDialog(QDialog):
                 grid.addWidget(provider_combo, 1, 1, 1, 3)
                 base.setReadOnly(True)
                 base.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-                base.setStyleSheet("background: #f6eef2; color: #7a5a6e;")
+                base.setStyleSheet("background: #EDF2F6; color: #526470;")
                 base.setPlaceholderText(
                     "保存时由业务空间编号生成" if spec.requires_workspace_id else "由已适配服务决定（保存时生效）"
                 )
@@ -393,7 +396,10 @@ class SettingsDialog(QDialog):
     def _build_preferences_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        info = QLabel("这里的五项偏好保存后从下一次生成开始生效，聊天、主动发言、动态回复和日记共用同一份当前设定。历史、画像与摘要保留原貌，不会覆盖这里的约定。")
+        title = QLabel("和天依的相处模式")
+        title.setStyleSheet(TITLE_STYLE)
+        layout.addWidget(title)
+        info = QLabel("你可以选择或直接输入。每项最多 400 字，保存后从下一次聊天、主动发言、动态回复或日记生成开始生效。")
         info.setWordWrap(True)
         info.setObjectName("hintLabel")
         layout.addWidget(info)
@@ -420,6 +426,7 @@ class SettingsDialog(QDialog):
         form.addRow("补充背景", self.pref_background)
         layout.addLayout(form)
         save_prefs = QPushButton("保存偏好")
+        save_prefs.setStyleSheet(PRIMARY_BUTTON_STYLE)
         save_prefs.clicked.connect(self._save_preferences)
         layout.addWidget(save_prefs, 0, Qt.AlignmentFlag.AlignLeft)
         self.pref_status = QLabel("")
@@ -431,7 +438,7 @@ class SettingsDialog(QDialog):
         self.avatar_preview = QLabel("未设置头像")
         self.avatar_preview.setFixedSize(84, 84)
         self.avatar_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.avatar_preview.setStyleSheet("border: 1px solid #e8c8d8; border-radius: 42px; background: #fff4fa; color: #a28395;")
+        self.avatar_preview.setStyleSheet("border: 1px solid #DBE7F0; border-radius: 42px; background: #F2F8FC; color: #526470;")
         row.addWidget(self.avatar_preview)
         col = QVBoxLayout()
         self.choose_avatar_btn = QPushButton("选择并裁剪头像…")
@@ -1005,7 +1012,7 @@ class SettingsDialog(QDialog):
     def _clear_cache(self) -> None:
         if not self._ensure_profile_ready():
             return
-        answer = QMessageBox.question(self, "清理朗读缓存", "确定清理可重新合成的朗读缓存吗？不会删除原图、语音原件、头像、聊天与记忆正本。")
+        answer = QMessageBox.question(self, "清理朗读缓存", "清理后将无法重播这些回复，也不会自动重新合成。确定清理吗？不会删除原图、语音原件、头像、聊天与记忆正本。")
         if answer != QMessageBox.StandardButton.Yes:
             return
 

@@ -8,11 +8,11 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QDir, QPoint, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from .audio import AudioController
@@ -20,6 +20,7 @@ from .call_records import CallRecordsDialog
 from .engine import EngineThread
 from .live2d import Live2DWidget
 from .settings_dialog import SettingsDialog
+from .styles import INPUT_STYLE, PRIMARY_BUTTON_STYLE, TITLE_STYLE, TOOL_BUTTON_STYLE, VOLUME_STYLE, WINDOW_STYLE
 from .view_state import merge_history_snapshot, merge_older_messages, normalize_memory_state
 from .widgets import ArchiveChooseDialog, HistoryList, ImagePreviewDialog
 
@@ -54,62 +55,51 @@ class StageWidget(QWidget):
         super().__init__(parent)
         self.live = Live2DWidget(resources, self)
         self.live.touched.connect(self.touched.emit)
-        self.title = QLabel("洛天依 · 星海轻歌", self)
-        self.title.setStyleSheet(
-            "background: rgba(255,255,255,190); color: #8b4f72; padding: 5px 12px; border-radius: 12px; font-weight: 600;"
-        )
-        self.thinking = QLabel("♪ 天依正在思考…", self)
-        self.thinking.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.thinking.setStyleSheet(
-            "background: rgba(255,255,255,225); color: #9a5c7f; border: 1px solid #f0c9dc; border-radius: 16px; padding: 8px 16px; font-size: 13px;"
-        )
+        self.background = QPixmap(str(resources / "live2d/backgrounds/bg2.jpg"))
+        self.frames = [QPixmap(str(resources / "gui" / f"thinking_bubble{i}.png")) for i in range(1, 4)]
+        self.frame = 0
+        self.thinking = QLabel(self)
         self.thinking.hide()
-        self.speech = QLabel("", self)
-        self.speech.setWordWrap(True)
-        self.speech.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        self.speech.setStyleSheet(
-            "background: rgba(255,255,255,225); color: #463745; border: 1px solid #f2d0e0; border-radius: 14px; padding: 10px 14px; font-size: 14px;"
-        )
-        self.speech.hide()
-        self.lyric = QLabel("", self)
+        self.animation = QTimer(self, interval=500)
+        self.animation.timeout.connect(self._next_frame)
+        self.lyric = QLabel(self)
         self.lyric.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lyric.setWordWrap(True)
-        self.lyric.setStyleSheet(
-            "background: rgba(74,48,72,175); color: #ffffff; border-radius: 14px; padding: 8px 14px; font-size: 16px; font-weight: 600;"
-        )
+        self.lyric.setStyleSheet("background: rgba(31,51,64,175); color: white; border-radius: 12px; font-size: 16px;")
         self.lyric.hide()
-        for label in (self.title, self.thinking, self.speech, self.lyric):
-            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        for label in (self.thinking, self.lyric):
+            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        size = self.background.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+        painter.drawPixmap((self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
+                           size.width(), size.height(), self.background)
+        painter.end()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        w, h = self.width(), self.height()
-        self.live.setGeometry(0, 0, w, h)
-        self.title.adjustSize()
-        self.title.move(16, 14)
-        self.thinking.setFixedWidth(min(260, max(180, w - 160)))
+        self.live.setGeometry(self.rect())
+        self.lyric.setGeometry(18, self.height() - 82, self.width() - 36, 52)
+        self._draw_frame()
+
+    def _draw_frame(self) -> None:
+        pix = self.frames[self.frame].scaledToWidth(max(1, self.width() // 4), Qt.TransformationMode.SmoothTransformation)
+        self.thinking.setPixmap(pix)
         self.thinking.adjustSize()
-        self.thinking.move(max(10, (w - self.thinking.width()) // 2), 58)
-        self.speech.setGeometry(18, max(150, h - 150), max(120, w - 36), 92)
-        self.lyric.setGeometry(18, max(120, h - 208), max(120, w - 36), 50)
-        for label in (self.title, self.thinking, self.speech, self.lyric):
-            label.raise_()
+        self.thinking.move(int((self.width() - pix.width()) * 0.94), int(self.height() * 0.15))
+
+    def _next_frame(self) -> None:
+        self.frame = (self.frame + 1) % len(self.frames)
+        self._draw_frame()
 
     def set_thinking(self, visible: bool) -> None:
         self.thinking.setVisible(visible)
         if visible:
-            self.thinking.raise_()
-
-    def show_speech(self, text: str) -> None:
-        clean = " ".join(str(text or "").split())
-        if not clean:
-            self.speech.hide()
-            return
-        if len(clean) > 110:
-            clean = clean[:110] + "…"
-        self.speech.setText("「" + clean + "」")
-        self.speech.show()
-        self.speech.raise_()
+            self.animation.start()
+        else:
+            self.animation.stop()
 
     def show_lyric(self, text: str | None) -> None:
         if text is None:
@@ -127,9 +117,18 @@ class ChatInput(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setPlaceholderText("说点什么吧…（Enter 发送，Shift+Enter 换行）")
-        self.setMinimumHeight(46)
-        self.setMaximumHeight(110)
+        self.setFixedHeight(120)
+        self.setStyleSheet(INPUT_STYLE)
         self.textChanged.connect(self.typing.emit)
+        self.send = QPushButton("发送", self)
+        self.send.setFixedSize(80, 30)
+        self.send.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 0; }")
+        self.send.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send.clicked.connect(self.submitted)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.send.move(self.width() - 90, self.height() - 40)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
@@ -143,8 +142,8 @@ class MomentsDialog(QDialog):
     def __init__(self, host: "MainWindow") -> None:
         super().__init__(host)
         self.host = host
-        self.setWindowTitle("动态与私密日记")
-        self.resize(900, 620)
+        self.setWindowTitle("动态")
+        self.resize(920, 700)
         self._posts: list[dict[str, Any]] = []
         self._current_post_id: str | None = None
         self._request_seq = 0
@@ -154,58 +153,87 @@ class MomentsDialog(QDialog):
         self._creation_version = str(getattr(host, "applied_profile_version", "") or "")
         root = QVBoxLayout(self)
         top = QHBoxLayout()
-        self.new_post = QLineEdit()
-        self.new_post.setPlaceholderText("发一条新动态…（天依可能会在之后回应或选择不回应）")
-        self.new_post.returnPressed.connect(self._publish_post)
+        root.setContentsMargins(16, 16, 16, 16)
+        root.setSpacing(12)
+        title = QLabel("动态")
+        title.setStyleSheet(TITLE_STYLE)
+        top.addWidget(title, 1)
+        self.editor = QDialog(self)
+        self.editor.setWindowTitle("发一条动态")
+        self.editor.resize(560, 420)
+        editor_layout = QVBoxLayout(self.editor)
+        self.new_post = QPlainTextEdit()
+        self.new_post.setPlaceholderText("分享此刻的想法…")
+        editor_layout.addWidget(self.new_post)
+        self.publish_btn = QPushButton("发布")
+        self.publish_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        self.publish_btn.clicked.connect(self._publish_post)
+        editor_layout.addWidget(self.publish_btn, 0, Qt.AlignmentFlag.AlignRight)
         post_btn = QPushButton("发布动态")
-        post_btn.clicked.connect(self._publish_post)
-        top.addWidget(self.new_post, 1)
+        post_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
+        post_btn.clicked.connect(self.editor.open)
         top.addWidget(post_btn)
+        refresh = QPushButton("刷新")
+        refresh.setFixedSize(65, 38)
+        refresh.clicked.connect(self.reload)
+        top.addWidget(refresh)
         root.addLayout(top)
         self.unread_label = QLabel("")
         self.unread_label.setObjectName("hintLabel")
+        self.unread_label.hide()
         root.addWidget(self.unread_label)
         body = QHBoxLayout()
+        body.setSpacing(12)
+        left = QVBoxLayout()
         self.post_list = QListWidget()
-        self.post_list.setFixedWidth(250)
+        self.post_list.setIconSize(QSize(34, 34))
+        self.post_list.setWordWrap(True)
         self.post_list.currentRowChanged.connect(self._on_select)
-        body.addWidget(self.post_list)
+        left.addWidget(QLabel("动态列表"))
+        left.addWidget(self.post_list, 1)
+        body.addLayout(left, 2)
         right = QVBoxLayout()
+        right.addWidget(QLabel("详情与评论"))
         self.detail_title = QLabel("选择一条动态查看详情")
-        self.detail_title.setStyleSheet("font-weight: 600; color: #7a4d68;")
+        self.detail_title.setStyleSheet("font-weight: 600; color: #1F3340;")
         self.detail_title.setWordWrap(True)
         right.addWidget(self.detail_title)
         self.detail_meta = QLabel("")
         self.detail_meta.setObjectName("hintLabel")
         self.detail_meta.setWordWrap(True)
         right.addWidget(self.detail_meta)
-        self.detail_content = QLabel("")
-        self.detail_content.setWordWrap(True)
-        self.detail_content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.detail_content.setStyleSheet("background: #fff9fc; border: 1px solid #f1d2e1; border-radius: 10px; padding: 12px; color: #413442;")
+        self.detail_content = QPlainTextEdit()
+        self.detail_content.setReadOnly(True)
+        self.detail_content.setStyleSheet("background: #FFFFFF; border: 1px solid #DBE7F0; border-radius: 10px; padding: 12px; color: #1F3340;")
         self.detail_content.setMinimumHeight(90)
+        self.detail_content.setMaximumHeight(168)
         right.addWidget(self.detail_content)
         self.detail_images = QHBoxLayout()
         right.addLayout(self.detail_images)
         comments_label = QLabel("评论")
-        comments_label.setStyleSheet("font-weight: 600; color: #7a4d68;")
+        comments_label.setStyleSheet("font-weight: 600; color: #1F3340;")
         right.addWidget(comments_label)
         self.comment_list = QListWidget()
+        self.comment_list.setWordWrap(True)
+        self.comment_list.setIconSize(QSize(32, 32))
         right.addWidget(self.comment_list, 1)
-        self.comment_input = QLineEdit()
+        self.comment_input = ChatInput()
+        self.comment_input.setFixedHeight(100)
         self.comment_input.setPlaceholderText("写下你的评论…")
-        self.comment_input.returnPressed.connect(self._publish_comment)
-        self.comment_btn = QPushButton("发表评论")
-        self.comment_btn.clicked.connect(self._publish_comment)
-        crow = QHBoxLayout()
-        crow.addWidget(self.comment_input, 1)
-        crow.addWidget(self.comment_btn)
-        right.addLayout(crow)
-        body.addLayout(right, 1)
+        self.comment_input.submitted.connect(self._publish_comment)
+        self.comment_btn = self.comment_input.send
+        self.comment_btn.setText("评论")
+        self.comment_btn.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 0; }")
+        self.comment_input.setEnabled(False)
+        right.addWidget(self.comment_input)
+        body.addLayout(right, 3)
         root.addLayout(body, 1)
-        close = QPushButton("关闭")
-        close.clicked.connect(self.hide)
-        root.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+
+    def _avatar_icon(self, entry: dict[str, Any]) -> QIcon:
+        if entry.get("author_type") == "agent":
+            return self.host._icon("chat_agent_icon.png")
+        path = self.host.avatar.get("path")
+        return QIcon(path) if path else self.host._icon("user_icon.png")
 
     def _valid(self) -> bool:
         return (
@@ -216,6 +244,7 @@ class MomentsDialog(QDialog):
         )
 
     def invalidate(self) -> None:
+        self.editor.reject()
         self._invalidated = True
         self._request_seq += 1
         self._detail_seq += 1
@@ -247,9 +276,9 @@ class MomentsDialog(QDialog):
                 return
             value = payload.get("value") or {}
             self._posts = list(value.get("posts") or [])
-            self.unread_label.setText(
-                f"未读提示：{value.get('unread', 0)} 条天依的新回应" if value.get("unread") else "没有未读提示。旧动态为只读，不会被重新回复。"
-            )
+            unread = int(value.get("unread") or 0)
+            self.unread_label.setText(f"{unread} 条天依的新回应")
+            self.unread_label.setVisible(unread > 0)
             kept = self._current_post_id
             self.post_list.blockSignals(True)
             self.post_list.clear()
@@ -261,6 +290,7 @@ class MomentsDialog(QDialog):
                     snippet = snippet[:28] + "…"
                 item = QListWidgetItem(f"{label}{snippet}\n评论 {post.get('comment_count', 0)} · {self._short_time(post.get('created_at'))}")
                 item.setData(Qt.ItemDataRole.UserRole, post.get("id"))
+                item.setIcon(self._avatar_icon(post))
                 self.post_list.addItem(item)
                 if post.get("id") == kept:
                     selected = index
@@ -272,7 +302,7 @@ class MomentsDialog(QDialog):
                 self._current_post_id = None
                 self.detail_title.setText("还没有动态")
                 self.detail_meta.setText("发一条新动态试试；也可在设置中导入旧动态（旧动态只读且已读）。")
-                self.detail_content.setText("")
+                self.detail_content.setPlainText("")
                 while self.detail_images.count():
                     item = self.detail_images.takeAt(0)
                     if item.widget() is not None:
@@ -320,7 +350,7 @@ class MomentsDialog(QDialog):
             else:
                 title = f"{author} 的动态" + (" · 旧记录（只读）" if post.get("read_only") else "")
             self.detail_title.setText(title)
-            meta_parts = [f"发布：{post.get('created_at', '')}"]
+            meta_parts = [self._short_time(post.get("created_at"))]
             if post.get("read_only"):
                 meta_parts.append("旧动态：已读、不会重新触发回复或记忆写入")
             elif post.get("author_type") == "user":
@@ -329,7 +359,7 @@ class MomentsDialog(QDialog):
                 if post.get("reply_error"):
                     meta_parts.append("失败原因：" + str(post.get("reply_error"))[:120])
             self.detail_meta.setText(" · ".join(meta_parts))
-            self.detail_content.setText(str(post.get("content") or ""))
+            self.detail_content.setPlainText(str(post.get("content") or ""))
             while self.detail_images.count():
                 item = self.detail_images.takeAt(0)
                 if item.widget() is not None:
@@ -352,6 +382,7 @@ class MomentsDialog(QDialog):
                 text = f"{ind}{c_author}{extra}：{comment.get('content', '')}"
                 item = QListWidgetItem(text)
                 item.setToolTip(str(comment.get("content") or ""))
+                item.setIcon(self._avatar_icon(comment))
                 self.comment_list.addItem(item)
             can_comment = bool(post.get("allow_comment")) and str(post.get("source_type")) != "diary" and post.get("status") == "published"
             self.comment_input.setEnabled(can_comment)
@@ -383,17 +414,21 @@ class MomentsDialog(QDialog):
         if not self._valid():
             self.host.set_status("档案正在切换或载入失败，请稍后再试")
             return
-        raw_text = self.new_post.text()
+        raw_text = self.new_post.toPlainText()
         text = raw_text.strip()
         if not text:
             return
 
+        self.publish_btn.setEnabled(False)
+
         def done(payload):
             if not self._valid():
                 return
+            self.publish_btn.setEnabled(True)
             if payload and payload.get("ok"):
-                if self.new_post.text() == raw_text:
+                if self.new_post.toPlainText() == raw_text:
                     self.new_post.clear()
+                    self.editor.accept()
                 self.reload()
             else:
                 QMessageBox.warning(self, "发布失败", str((payload or {}).get("error") or ""))
@@ -406,7 +441,7 @@ class MomentsDialog(QDialog):
             return
         if not self._current_post_id:
             return
-        raw_text = self.comment_input.text()
+        raw_text = self.comment_input.toPlainText()
         text = raw_text.strip()
         if not text:
             return
@@ -416,7 +451,7 @@ class MomentsDialog(QDialog):
             if not self._valid():
                 return
             if payload and payload.get("ok"):
-                if self.comment_input.text() == raw_text:
+                if self.comment_input.toPlainText() == raw_text:
                     self.comment_input.clear()
                 self.reload()
             else:
@@ -433,7 +468,7 @@ class FirstRunDialog(QDialog):
         self.resize(560, 330)
         layout = QVBoxLayout(self)
         title = QLabel("欢迎回来～")
-        title.setStyleSheet("font-size: 22px; font-weight: 600; color: #8b4f72;")
+        title.setStyleSheet("font-size: 22px; font-weight: 600; color: #1F3340;")
         layout.addWidget(title)
         info = QLabel(
             "这是一份独立、单人的本地桌面程序。你可以先直接空白起步（之后在设置里填模型密钥），"
@@ -505,6 +540,8 @@ class MainWindow(QMainWindow):
         self._memory_authoritative_version = 0
         self._memory_progress_closed = True
         self.current_play_event: dict[str, Any] | None = None
+        self._replaying = ""
+        self._reply_active = False
         self._lyric_text = ""
         self._tray_hint_shown = bool(self.ui_state.value("tray_hint_shown", False, type=bool))
         self.audio = AudioController(self)
@@ -518,9 +555,6 @@ class MainWindow(QMainWindow):
         self._mouth_timer.setInterval(80)
         self._mouth_timer.timeout.connect(self._tick_playback)
         self._mouth_timer.start()
-        self._speech_timer = QTimer(self)
-        self._speech_timer.setSingleShot(True)
-        self._speech_timer.timeout.connect(self.stage.speech.hide)
 
     # ================================================================== 界面
     def _icon(self, name: str) -> QIcon:
@@ -530,7 +564,7 @@ class MainWindow(QMainWindow):
                 if not icon.isNull():
                     return icon
         pix = QPixmap(64, 64)
-        pix.fill(QColor("#f4a6c8"))
+        pix.fill(QColor("#66CCFF"))
         painter = QPainter(pix)
         painter.setPen(QColor("#ffffff"))
         painter.drawText(pix.rect(), Qt.AlignmentFlag.AlignCenter, "依")
@@ -538,101 +572,132 @@ class MainWindow(QMainWindow):
         return QIcon(pix)
 
     def _build_ui(self) -> None:
-        self.setWindowTitle("洛天依 · AgentluoChat Lite")
-        self.resize(1180, 760)
-        self.setMinimumSize(960, 640)
+        self.setWindowTitle("Chat with Luo Tianyi · Lite")
+        self.resize(1102, 800)
+        self.setMinimumSize(862, 540)
+        QDir.setSearchPaths("gui", [str(self.resources / "gui")])
         self.setWindowIcon(self._icon("icon.ico"))
-        self.setStyleSheet(
-            """
-            QMainWindow, QDialog { background: #fbf4f7; }
-            QWidget { font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; color: #4a3b48; }
-            QPushButton { background: #fff8fc; border: 1px solid #ecc4d8; border-radius: 9px; padding: 6px 12px; color: #7a4562; }
-            QPushButton:hover { background: #ffeef6; border-color: #e6a9c6; }
-            QPushButton:pressed { background: #f7d9e8; }
-            QPushButton:disabled { color: #bba8b4; background: #f6eef2; border-color: #eadbe2; }
-            QLineEdit, QPlainTextEdit, QComboBox, QSpinBox { background: #ffffff; border: 1px solid #e6cddb; border-radius: 8px; padding: 6px; selection-background-color: #f4b6d3; }
-            QPlainTextEdit:focus, QLineEdit:focus { border: 1px solid #e59ac0; }
-            QGroupBox { font-weight: 600; color: #824f6e; border: 1px solid #efd2e1; border-radius: 10px; margin-top: 12px; padding-top: 10px; background: #fffafd; }
-            QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
-            QTabWidget::pane { border: 1px solid #efd2e1; border-radius: 8px; background: #fffafd; }
-            QTabBar::tab { background: #f8e8f0; color: #7a4d68; padding: 8px 14px; border-top-left-radius: 8px; border-top-right-radius: 8px; margin-right: 3px; }
-            QTabBar::tab:selected { background: #ffffff; color: #9a4a76; font-weight: 600; }
-            QScrollArea { background: transparent; }
-            #historyContainer { background: #fdf7fa; }
-            #historyScroll { border: 1px solid #f0d9e5; border-radius: 12px; background: #fdf7fa; }
-            #hintLabel { color: #9b7f90; font-size: 12px; }
-            #helpLabel { color: #5d4a58; font-size: 13px; line-height: 150%; }
-            #statusLabel { color: #8f6f82; padding: 4px 10px; font-size: 12px; }
-            """
-        )
+        self.setStyleSheet(WINDOW_STYLE)
         central = QWidget()
         self.setCentralWidget(central)
-        outer = QVBoxLayout(central)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        body = QHBoxLayout()
-        body.setContentsMargins(10, 10, 10, 6)
-        body.setSpacing(10)
+        body = QHBoxLayout(central)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
         self.stage = StageWidget(self.resources)
         self.stage.touched.connect(self._on_touch)
-        body.addWidget(self.stage, 5)
+        body.addWidget(self.stage)
+        divider = QFrame()
+        divider.setFixedWidth(2)
+        divider.setStyleSheet("background: #DBE7F0;")
+        body.addWidget(divider)
 
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(8)
-        header = QHBoxLayout()
-        title = QLabel("历史消息")
-        title.setStyleSheet("font-size: 16px; font-weight: 600; color: #8b4f72;")
-        header.addWidget(title)
-        header.addStretch(1)
-        self.calls_btn = QPushButton("通话记录")
-        self.calls_btn.setToolTip("查看导入的旧通话记录（只读；不拨号、不录音、不调用模型）")
-        self.calls_btn.clicked.connect(self.open_call_records)
-        self.moments_btn = QPushButton("动态")
-        self.moments_btn.setToolTip("动态与私密日记（未读时有提示）")
-        self.moments_btn.clicked.connect(self.open_moments)
-        self.settings_btn = QPushButton("设置")
-        self.settings_btn.clicked.connect(self.open_settings)
-        header.addWidget(self.calls_btn)
-        header.addWidget(self.moments_btn)
-        header.addWidget(self.settings_btn)
-        right_layout.addLayout(header)
-
+        right = QFrame()
+        right.setObjectName("chatPanel")
+        right.setMinimumWidth(500)
+        body.addWidget(right, 1)
+        layout = QVBoxLayout(right)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         self.history = HistoryList()
         self.history.load_older.connect(self.load_older)
-        right_layout.addWidget(self.history, 1)
+        layout.addWidget(self.history, 1)
+        toolbar = QFrame()
+        toolbar.setObjectName("chatToolbar")
+        toolbar.setFixedHeight(40)
+        tools = QHBoxLayout(toolbar)
+        tools.setContentsMargins(10, 0, 10, 0)
+        layout.addWidget(toolbar)
 
-        input_frame = QFrame()
-        input_frame.setStyleSheet("QFrame { background: #fff9fc; border: 1px solid #f0d5e3; border-radius: 14px; }")
-        input_row = QHBoxLayout(input_frame)
-        input_row.setContentsMargins(8, 8, 8, 8)
-        input_row.setSpacing(6)
-        self.image_btn = QPushButton("图片")
-        self.image_btn.setToolTip("选择图片并立即发送；识图使用压缩副本，原图保留在本地")
-        self.image_btn.clicked.connect(self.choose_image)
-        self.stop_btn = QPushButton("停止")
-        self.stop_btn.setToolTip("停止本轮声音；余下文字继续显示，不补播")
-        self.stop_btn.clicked.connect(self.stop_playback)
+        def tool(icon: str, label: str, callback: Callable) -> QPushButton:
+            button = QPushButton(self._icon(icon), "")
+            button.setToolTip(label)
+            button.setAccessibleName(label)
+            button.setFixedSize(28, 28)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setStyleSheet(TOOL_BUTTON_STYLE)
+            button.clicked.connect(callback)
+            tools.addWidget(button)
+            return button
+
+        self.image_btn = tool("picture_icon.png", "发送图片", self.choose_image)
+        self.volume_btn = tool("volume.png", "音量", self._show_volume)
+        self.settings_btn = tool("setting.png", "设置", self._show_settings_menu)
+        self.moments_btn = tool("dynamic.png", "动态", self.open_moments)
+        self.stop_btn = tool("stop_agent_msg.png", "停止本轮声音", self.stop_playback)
+        self.stop_btn.hide()
+        self.status_label = QLabel()
+        self.status_label.setObjectName("statusLabel")
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        tools.addWidget(self.status_label, 1)
         self.input = ChatInput()
         self.input.submitted.connect(self.send_text)
         self.input.typing.connect(self._on_typing)
-        self.send_btn = QPushButton("发送")
-        self.send_btn.setStyleSheet("QPushButton { background: #f4a6c8; color: white; border: none; font-weight: 600; padding: 8px 16px; } QPushButton:hover { background: #ef94bc; }")
-        self.send_btn.clicked.connect(self.send_text)
-        input_row.addWidget(self.image_btn)
-        input_row.addWidget(self.stop_btn)
-        input_row.addWidget(self.input, 1)
-        input_row.addWidget(self.send_btn)
-        right_layout.addWidget(input_frame)
-        body.addWidget(right, 6)
-        outer.addLayout(body, 1)
+        self.send_btn = self.input.send
+        layout.addWidget(self.input)
+        self._build_tools()
 
-        self.status_label = QLabel("正在启动本地服务…")
-        self.status_label.setObjectName("statusLabel")
-        outer.addWidget(self.status_label)
-        self.first_run_hint = QLabel("")
-        self.first_run_hint.hide()
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "stage"):
+            self.stage.setFixedWidth(min(self.height() * 3 // 4, self.width() - 502))
+
+    def _build_tools(self) -> None:
+        self.settings_menu = QMenu(self)
+        for title, page in (("个人头像", 1), ("相处模式设置", 1), ("LLM 模型设置", 0),
+                            ("主动发言与长期回忆", 2), ("聊天与记忆迁移", 3), ("缓存管理", 4)):
+            self.settings_menu.addAction(title).triggered.connect(
+                lambda checked=False, index=page, avatar=title == "个人头像": self._open_page(index, avatar)
+            )
+        self.settings_menu.addAction("刷新历史", self.refresh_local_history)
+        self.settings_menu.addSeparator()
+        self.calls_action = self.settings_menu.addAction("通话记录（只读）", self.open_call_records)
+        self.volume_popup = QFrame(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.volume_popup.setStyleSheet(VOLUME_STYLE)
+        self.volume_popup.setFixedSize(32, 150)
+        layout = QVBoxLayout(self.volume_popup)
+        layout.setContentsMargins(4, 10, 4, 6)
+        self.volume_slider = QSlider(Qt.Orientation.Vertical)
+        self.volume_slider.setAccessibleName("音量")
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.valueChanged.connect(self._change_volume)
+        self.volume_slider.sliderReleased.connect(self._save_toolbar_volume)
+        layout.addWidget(self.volume_slider)
+
+    def _show_settings_menu(self) -> None:
+        self.settings_menu.popup(self.settings_btn.mapToGlobal(self.settings_btn.rect().bottomLeft()))
+
+    def _open_page(self, index: int, avatar: bool) -> None:
+        self.open_settings()
+        dialog = self.settings_dialog
+        dialog.tabs.setCurrentIndex(index)
+        if index == 1:
+            target = dialog.choose_avatar_btn if avatar else dialog.pref_relationship
+            dialog.tabs.currentWidget().ensureWidgetVisible(target)
+            target.setFocus()
+
+    def _show_volume(self) -> None:
+        self.volume_slider.blockSignals(True)
+        self.volume_slider.setValue(round(self.audio.volume * 100))
+        self.volume_slider.blockSignals(False)
+        self.volume_popup.move(self.volume_btn.mapToGlobal(QPoint(-2, -self.volume_popup.height())))
+        self.volume_popup.show()
+        self.volume_slider.setFocus()
+
+    def _change_volume(self, value: int) -> None:
+        self.set_volume_preview(value / 100)
+        if not self.volume_slider.isSliderDown():
+            self._save_toolbar_volume()
+
+    def _save_toolbar_volume(self) -> None:
+        if self.profile_ready:
+            self.call("set_volume", (self.volume_slider.value() / 100,), {}, self._volume_saved)
+
+    def _volume_saved(self, result: dict[str, Any]) -> None:
+        if not result.get("ok"):
+            self.set_status("音量保存失败：" + str(result.get("error", "")))
+        elif self.settings_dialog is not None:
+            self.settings_dialog.volume.setValue(round(self.audio.volume * 100))
 
     def _build_tray(self) -> None:
         self.tray: QSystemTrayIcon | None = None
@@ -714,6 +779,7 @@ class MainWindow(QMainWindow):
         clean = " ".join(str(text or "").split())
         if len(clean) > 220:
             clean = clean[:220] + "…"
+        self.status_label.setToolTip(clean)
         self.status_label.setText(clean)
 
     def _on_ready(self, boot: dict[str, Any]) -> None:
@@ -812,14 +878,12 @@ class MainWindow(QMainWindow):
         self.history.reset(views, has_more=bool(history.get("has_more")))
         self.current_play_event = None
         self.stage.show_lyric(None)
-        self.stage.speech.hide()
+        self._reply_active = False
         self.stage.set_thinking(False)
         self.audio.stop()
         self.audio.set_volume(float((boot.get("settings") or {}).get("volume", 0.8)))
         self.refresh_moments_badge({"value": {"unread": boot.get("moments_unread", 0)}})
-        profile = boot.get("profile") or {}
-        self.setWindowTitle(f"洛天依 · AgentluoChat Lite — 档案 {profile.get('version', '')}")
-        self.set_status("就绪。档案与聊天记录均保存在本机；按 Enter 发送消息。")
+        self.set_status("")
         if self._tray_intent:
             self._core_foreground = False
             if not was_reloading and not self._quitting:
@@ -862,16 +926,20 @@ class MainWindow(QMainWindow):
         chat_ready = self._profile_ready and bool(
             ((self.models.get("purposes") or {}).get("chat") or {}).get("ready")
         )
-        self.send_btn.setEnabled(chat_ready)
+        self.send_btn.setEnabled(chat_ready and bool(self.input.toPlainText().strip()))
         self.input.setEnabled(chat_ready)
-        self.image_btn.setEnabled(self._profile_ready)
+        image_ready = self._profile_ready and bool((self.models.get("purposes", {}).get("image") or {}).get("ready"))
+        self.image_btn.setEnabled(image_ready)
+        self.image_btn.setIcon(self._icon("picture_icon.png" if image_ready else "picture_icon_un.png"))
+        self.image_btn.setToolTip("发送图片" if image_ready else "请先在设置中配置图片理解模型")
         self.stop_btn.setEnabled(self._profile_ready)
-        self.calls_btn.setEnabled(self._profile_ready)
+        self.calls_action.setEnabled(self._profile_ready)
+        self.volume_btn.setEnabled(self._profile_ready)
         self.moments_btn.setEnabled(self._profile_ready)
         if not self._profile_ready:
             self.input.setPlaceholderText("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
         elif not chat_ready:
-            self.input.setPlaceholderText("聊天模型尚未就绪，请先在设置中配置（可查阅历史；验证需主动确认）")
+            self.input.setPlaceholderText("请先在设置中配置聊天模型")
         else:
             self.input.setPlaceholderText("说点什么吧…（Enter 发送，Shift+Enter 换行）")
 
@@ -944,8 +1012,6 @@ class MainWindow(QMainWindow):
         if isinstance(message, dict):
             self._touch_history_message(message)
             self.history.upsert(message, scroll=True)
-            self.stage.show_speech(str(message.get("content") or ""))
-            self._speech_timer.start(12000)
         self.stage.set_thinking(False)
         expression_id = str(event.get("expression_id") or "normal")
         self.stage.live.set_expression(expression_id)
@@ -955,8 +1021,10 @@ class MainWindow(QMainWindow):
             return
         state = str(event.get("state") or "")
         if state == "thinking":
+            self._reply_active = True
             self.stage.set_thinking(True)
         elif state == "idle":
+            self._reply_active = False
             self.stage.set_thinking(False)
 
     def _ev_avatar_expression(self, event: dict[str, Any]) -> None:
@@ -975,9 +1043,6 @@ class MainWindow(QMainWindow):
         if kind == "sing":
             self._lyric_text = ""
             self.stage.show_lyric("♪ 前奏…")
-            view = self.history.view_of(event.get("message_id"))
-            sing_meta = ((view or {}).get("meta") or {}).get("sing") or {}
-            self.stage.show_speech("♪ 为你唱一小段《" + str(sing_meta.get("title") or "歌曲") + "》")
         self.audio.play_event(event)
 
     def _ev_play_stop(self, event: dict[str, Any]) -> None:
@@ -1178,6 +1243,9 @@ class MainWindow(QMainWindow):
             self.stage.show_lyric(found)
 
     def _tick_playback(self) -> None:
+        if self._replaying and not self.audio.current_play_id.startswith("local-"):
+            self._set_replaying("")
+        self.stop_btn.setVisible(self._reply_active or bool(self.audio.current_play_id))
         if self.audio.is_playing:
             phase = time.monotonic()
             kind = str((self.current_play_event or {}).get("kind") or "")
@@ -1187,13 +1255,23 @@ class MainWindow(QMainWindow):
         else:
             self.stage.live.set_mouth(0.0)
 
+    def _set_replaying(self, mid: str) -> None:
+        self.history.set_playing(self._replaying, False)
+        self._replaying = mid
+        self.history.set_playing(mid, True)
+
     def play_local_voice(self, path: str, media_id: str = "") -> None:
         if self.audio.is_playing and str((self.current_play_event or {}).get("kind") or "") in {"say", "sing"}:
             self.set_status("正在播放天依的回复，请稍后再回放历史语音。")
             return
+        if media_id and self._replaying == media_id and self.audio.current_play_id.startswith("local-"):
+            self.audio.stop()
+            self._set_replaying("")
+            return
         self.current_play_event = None
         self.audio.play_local(path, title=media_id)
-        self.set_status("正在回放历史语音…")
+        self._set_replaying(media_id)
+        self.set_status("")
 
     def _on_touch(self, area: str) -> None:
         def done(payload: dict[str, Any]) -> None:
@@ -1208,6 +1286,7 @@ class MainWindow(QMainWindow):
 
     # ================================================================== 聊天输入
     def _on_typing(self) -> None:
+        self.send_btn.setEnabled(self.input.isEnabled() and bool(self.input.toPlainText().strip()))
         if self._ready and self._profile_ready and not self._quitting:
             self.call("input_state", ("typing",), {}, lambda _p: None)
 
@@ -1225,6 +1304,7 @@ class MainWindow(QMainWindow):
             return
         self.input.blockSignals(True)
         self.input.clear()
+        self.send_btn.setEnabled(False)
         self.input.blockSignals(False)
 
         def done(payload: dict[str, Any]) -> None:
@@ -1257,6 +1337,7 @@ class MainWindow(QMainWindow):
     def stop_playback(self) -> None:
         if not self._profile_ready:
             return
+        self._reply_active = False
         self.call("stop_playback", (), {}, lambda payload: None)
         self.audio.stop()
         self.stage.show_lyric(None)
@@ -1357,12 +1438,10 @@ class MainWindow(QMainWindow):
         self.call("moments_list", (1,), {}, got)
 
     def _set_unread(self, unread: int) -> None:
-        if unread > 0:
-            self.moments_btn.setText(f"动态 ●{unread}")
-            self.moments_btn.setStyleSheet("QPushButton { color: #c2185b; border-color: #ef93b8; background: #fff0f6; font-weight: 600; }")
-        else:
-            self.moments_btn.setText("动态")
-            self.moments_btn.setStyleSheet("")
+        self.moments_btn.setIcon(self._icon("dynamic_has_new.png" if unread else "dynamic.png"))
+        label = f"动态（{unread} 条未读）" if unread else "动态"
+        self.moments_btn.setToolTip(label)
+        self.moments_btn.setAccessibleName(label)
 
     def open_moments(self) -> None:
         if self._quitting:

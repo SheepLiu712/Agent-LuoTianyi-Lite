@@ -112,7 +112,7 @@ class Live2DWidget(QOpenGLWidget):
     def paintGL(self) -> None:  # noqa: N802
         if self._gl is not None and self.ready and self.model is not None:
             gl = self._gl
-            gl.glClearColor(0.976, 0.945, 0.960, 1.0)
+            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
             gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
             try:
                 self.model.SetParameterValue("ParamMouthOpenY", float(max(0.0, min(1.0, self._mouth))), 1.0)
