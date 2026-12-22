@@ -12,6 +12,7 @@ from .model_client import ModelClient
 from .prompts import PromptLibrary
 from .settings import ModelConfigService
 from .storage.chat_db import ChatDB
+from .textutil import row_meta, strip_code_fence
 from .timeutil import beijing_date_str, local_iso, now_iso
 
 log = logging.getLogger(__name__)
@@ -81,11 +82,7 @@ def apply_profile_changes(response: str, current: str, recent: list[str]) -> tup
         raise ValueError("模型未返回文本")
     if response.strip().lower() in {"no_update", "无需更新"}:
         return "", set(), current
-    text = response.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    data = json.loads(text)
+    data = json.loads(strip_code_fence(response))
     if not isinstance(data, dict) or set(data) != {"add", "correct"}:
         raise ValueError("需要新增和纠正两组变更")
     if not all(isinstance(group, list) for group in data.values()):
@@ -106,6 +103,15 @@ def _select_sentences(sentences: list[str], protected: set[int], order: list[int
     if kept == protected:
         return ""
     return "".join(s for i, s in enumerate(sentences) if i in kept)
+
+
+def _render_row(row: dict[str, Any], *, role: str, stamp: str, spaced: bool = True) -> str:
+    content = row["content"]
+    if row["role"] == "user" and row["kind"] == "image":
+        desc = row_meta(row).get("image_description") or ""
+        content = f"[图片]{('：' + desc) if desc else '（未识别）'}"
+    prefix = f"[{stamp}] " if spaced else f"[{stamp}]"
+    return f"{prefix}{role}：{content}"
 
 
 class MaintenanceService:
@@ -140,11 +146,7 @@ class MaintenanceService:
         lines = []
         for row in rows:
             role = "用户" if row["role"] == "user" else "洛天依"
-            content = row["content"]
-            if row["role"] == "user" and row["kind"] == "image":
-                desc = _meta(row).get("image_description") or ""
-                content = f"[图片]{('：' + desc) if desc else '（未识别）'}"
-            lines.append(f"[{local_iso(row['created_at'])[:10]}] {role}：{content}")
+            lines.append(_render_row(row, role=role, stamp=local_iso(row["created_at"])[:10]))
         parts: list[str] = []
         summary = str(state.get("summary") or "").strip()
         if summary:
@@ -152,17 +154,6 @@ class MaintenanceService:
         if lines:
             parts.append("【近期对话】\n" + "\n".join(lines))
         return "\n".join(parts) if parts else "（这是你们的第一次对话）"
-
-    def _pending_count(self) -> int:
-        state = self.chat_db.get_context()
-        return int(
-            self.chat_db.scalar(
-                "SELECT COUNT(*) FROM messages WHERE status='displayed' AND history_only=0 AND seq > ? "
-                "AND read_only=0 AND kind IN ('text','image','sing')",
-                (int(state["summary_covered_seq"] or 0),),
-                default=0,
-            )
-        )
 
     async def compact_if_needed(self) -> bool:
         state = self.chat_db.get_context()
@@ -180,11 +171,7 @@ class MaintenanceService:
         lines = []
         for row in covered:
             role = "用户" if row["role"] == "user" else "洛天依"
-            content = row["content"]
-            if row["role"] == "user" and row["kind"] == "image":
-                desc = _meta(row).get("image_description") or ""
-                content = f"[图片]{('：' + desc) if desc else '（未识别）'}"
-            lines.append(f"[{local_iso(row['created_at'])}]{role}：{content}")
+            lines.append(_render_row(row, role=role, stamp=local_iso(row["created_at"]), spaced=False))
         prompt = self.prompts.render(
             "summary_prompt",
             forget_conversation_days=10,
@@ -228,11 +215,7 @@ class MaintenanceService:
         recent: list[str] = []
         for row in rows:
             role = "用户" if row["role"] == "user" else "角色"
-            content = row["content"]
-            if row["role"] == "user" and row["kind"] == "image":
-                desc = _meta(row).get("image_description") or ""
-                content = f"[图片]{('：' + desc) if desc else '（未识别）'}"
-            recent.append(f"[{local_iso(row['created_at'])[:10]}] {role}：{content}")
+            recent.append(_render_row(row, role=role, stamp=local_iso(row["created_at"])[:10]))
         history = "更早对话总结" + str(self.chat_db.get_context().get("summary") or "") + "\n最近对话：\n" + "\n".join(recent)
         prompt = self.prompts.render("user_profile_update_prompt", current_profile=current or "", history=history)
         try:
@@ -287,11 +270,7 @@ class MaintenanceService:
             answer = await self.client.chat(
                 "function", [{"role": "user", "content": prompt}], json_mode=True, temperature=0.0, max_tokens=400
             )
-            text = answer.strip()
-            if text.startswith("```"):
-                text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
-                text = re.sub(r"\s*```$", "", text)
-            data = json.loads(text)
+            data = json.loads(strip_code_fence(answer))
         except Exception:  # noqa: BLE001
             return ""
         order = data.get("order") if isinstance(data, dict) else None
@@ -321,23 +300,3 @@ class MaintenanceService:
             except Exception as exc:  # noqa: BLE001
                 log.info("画像维护失败：%s", type(exc).__name__)
         return result
-
-    def snapshot(self) -> dict[str, Any]:
-        ctx = self.chat_db.get_context()
-        prof = self.chat_db.get_profile()
-        return {
-            "summary": ctx.get("summary") or "",
-            "summary_version": ctx.get("summary_version", 0),
-            "summary_covered_seq": ctx.get("summary_covered_seq", 0),
-            "profile": prof.get("description") or "",
-            "profile_version": prof.get("version", 0),
-            "profile_covered_seq": prof.get("profile_covered_seq", 0),
-        }
-
-
-def _meta(row: dict[str, Any]) -> dict[str, Any]:
-    try:
-        data = json.loads(row.get("meta_json") or "{}")
-        return data if isinstance(data, dict) else {}
-    except (TypeError, ValueError):
-        return {}

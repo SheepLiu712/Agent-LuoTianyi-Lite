@@ -218,3 +218,20 @@ async def test_diary_next_day_retry_once_and_no_third_day_catchup(paths, backend
         assert core.chat_db.query("SELECT * FROM dynamic_posts WHERE source_id='diary:2026-04-12'") == []
     finally:
         await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dynamic_reply_accepts_code_fenced_json_wrapper(paths, backend) -> None:
+    core = make_core(paths, backend)
+    try:
+        await configure_one_key(core)
+        await core.publish_post("围栏包装测试")
+        backend.function_responses.append(
+            "```json\n" + json.dumps({"should_reply": True, "reply": "围栏里的回复也可以哦～"}, ensure_ascii=False) + "\n```"
+        )
+        counts = await core.dynamic.run_once()
+        assert counts["replied"] == 1 and counts["failed"] == 0
+        comments = core.chat_db.query("SELECT * FROM dynamic_comments WHERE author_type='agent'")
+        assert len(comments) == 1 and "围栏里的回复" in comments[0]["content"]
+    finally:
+        await core.shutdown()

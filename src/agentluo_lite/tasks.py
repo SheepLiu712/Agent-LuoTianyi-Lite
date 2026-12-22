@@ -14,6 +14,7 @@ from .paths import ProfilePaths
 from .prompts import PromptLibrary
 from .settings import ModelConfigService, build_preference_context
 from .storage.chat_db import ChatDB
+from .textutil import row_meta, strip_code_fence
 from .timeutil import BEIJING, beijing_now, local_date_of, now_iso
 
 log = logging.getLogger(__name__)
@@ -68,11 +69,7 @@ class DynamicInteractionRunner:
         answer = await self.client.chat(
             "function", [{"role": "user", "content": prompt}], json_mode=True, temperature=0.7, max_tokens=500
         )
-        text = (answer or "").strip()
-        if text.startswith("```"):
-            text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
-            text = re.sub(r"\s*```$", "", text)
-        data = json.loads(text)
+        data = json.loads(strip_code_fence(answer))
         if not isinstance(data, dict) or not isinstance(data.get("should_reply"), bool) or not isinstance(data.get("reply"), str):
             raise ValueError("动态回复格式不符合约定")
         should_reply = bool(data["should_reply"])
@@ -223,11 +220,7 @@ class DiaryService:
             if row["role"] == "user":
                 content = row["content"]
                 if row["kind"] == "image":
-                    try:
-                        meta = json.loads(row.get("meta_json") or "{}")
-                    except ValueError:
-                        meta = {}
-                    desc = meta.get("image_description") or ""
+                    desc = row_meta(row).get("image_description") or ""
                     content = f"[图片]{('：' + desc) if desc else '（未能识别）'}"
                 lines.append(f"用户：{content}")
             elif row["kind"] in {"text", "sing"}:
