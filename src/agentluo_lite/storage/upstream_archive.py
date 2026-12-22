@@ -21,6 +21,7 @@ from .archive_support import (
     _sha256,
     _text,
     _time,
+    import_preferences,
 )
 
 _DYNAMIC_POST_FIELDS = {
@@ -126,6 +127,7 @@ def _validate_envelope(members: dict[str, bytes]) -> dict[str, Any]:
             raise ArchiveError("profile.preferences 非法") from exc
     if not isinstance(preferences, dict):
         raise ArchiveError("profile.preferences 非法")
+    import_preferences(preferences)  # 预览时即提示超长字段，避免提交时才失败
     rows = {key: _list(data, key) for key in ("conversations", "contexts", "media", "memories", "memory_objects", "memory_acceptances", *_BUSINESS_LISTS)}
     return {"manifest": manifest, "data": data, "warnings": warnings, "owner": owner, "rows": rows}
 

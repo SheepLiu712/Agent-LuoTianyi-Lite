@@ -64,7 +64,7 @@ def _write_smoke_report(report_path: Path, payload: dict) -> None:
 def _smoke_payload(window, root: Path, native_ready: bool, shot_path: Path, shot_ok: bool) -> dict:  # noqa: ANN001
     ready = bool(window.ready)
     return {
-        "ok": ready and shot_ok,
+        "ok": ready and shot_ok and native_ready and bool(window.stage.live.ready),
         "ready": ready,
         "screenshot": str(shot_path),
         "screenshot_ok": shot_ok,

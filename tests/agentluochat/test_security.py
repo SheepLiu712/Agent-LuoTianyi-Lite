@@ -227,3 +227,23 @@ async def test_lite_backup_rejects_uninitialized_db_bad_settings_and_orphan_medi
         assert core.paths.active_version() == core.profile.version
     finally:
         await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_bailian_signed_audio_download_upgrades_only_result_host(paths, backend, monkeypatch):
+    import socket
+
+    core = make_core(paths, backend)
+    try:
+        await configure_one_key(core)
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *args: [(0, 0, 0, "", ("93.184.216.34", 443))])
+        host = "dashscope-result-bj.oss-cn-beijing.aliyuncs.com"
+        backend.tts_url = f"http://{host}/audio.wav?signature=x%2By%3D"
+        assert await core.client.synthesize_tts("你好", b"RIFFxxxxWAVE", "audio/wav") == backend.tts_audio
+        assert backend.get_requests == [f"https://{host}/audio.wav?signature=x%2By%3D"]
+        backend.tts_url = f"http://{host}.example.org/audio.wav"
+        with pytest.raises(ModelError):
+            await core.client.synthesize_tts("你好", b"RIFFxxxxWAVE", "audio/wav")
+        assert len(backend.get_requests) == 1
+    finally:
+        await core.shutdown()

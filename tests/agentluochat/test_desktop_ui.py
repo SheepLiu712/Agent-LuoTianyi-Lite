@@ -95,6 +95,7 @@ class FakeAudio(QObject):
         super().__init__(parent)
         self.volume = 0.8
         self.is_playing = False
+        self.current_play_id = ""
         self.actions: list[tuple[str, Any]] = []
 
     def set_volume(self, volume: float) -> None:
@@ -103,6 +104,7 @@ class FakeAudio(QObject):
 
     def play_event(self, event: dict[str, Any]) -> None:
         self.is_playing = True
+        self.current_play_id = event["play_id"]
         self.actions.append(("play_event", dict(event)))
 
     def play_local(self, path: str, *, title: str = "") -> str:
@@ -111,6 +113,7 @@ class FakeAudio(QObject):
 
     def stop(self, play_id: str | None = None) -> None:
         self.is_playing = False
+        self.current_play_id = ""
         self.actions.append(("stop", play_id))
 
     def shutdown(self) -> None:
@@ -1562,3 +1565,58 @@ def test_native_show_window_restores_hidden_tray_window_with_core_tray_reset(tmp
     )
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
     assert "NATIVE_ACTIVATION_OK" in result.stdout
+
+
+def test_reply_replay_button_and_priority(window_factory, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+
+    path = tmp_path / "reply.wav"
+    path.write_bytes(b"audio")
+    message = make_message("reply", 1, role="assistant")
+    window, _ = window_factory(make_boot([message]), show=True)
+
+    def buttons():
+        return [b for b in window.history.findChildren(QPushButton) if "回放语音" in b.text()]
+
+    assert not buttons()
+    window._on_event({"type": "message.updated", "message": {**message, "replay_path": str(path)}})
+    buttons()[0].click()
+    assert window.audio.actions[-1] == ("play_local", (str(path), "reply"))
+    window._on_event({"type": "play", "play_id": "now", "kind": "say", "audio_path": str(path)})
+    buttons()[0].click()
+    assert window.audio.actions[-1][0] == "play_event"
+    window._on_event({"type": "cache.cleared"})
+    assert not buttons()
+
+
+def test_v050_preference_presets_and_free_input(window_factory, qt_app):
+    window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    style = settings.pref_expression
+    assert [style.itemText(i) for i in range(style.count()) if style.itemText(i)] == [
+        "活泼可爱", "温柔可人", "文静恬淡"
+    ]
+    settings.pref_relationship.setCurrentText("星舰副舰长")
+    style.setCurrentText("简洁明快")
+    settings.pref_personality.setText("耐心，沉着")
+    settings.pref_background.setPlainText("探索宇宙\n一起学习")
+    settings._save_preferences()
+    patch = engine.take("save_preferences")["args"][0]
+    assert patch["relationship"] == "星舰副舰长"
+    assert patch["expression"] == "简洁明快"
+    assert patch["personality"] == "耐心，沉着"
+    assert patch["background"] == "探索宇宙\n一起学习"
+
+
+def test_voice_verification_requires_explicit_upload_permission(window_factory, qt_app, monkeypatch):
+    window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    alerts = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _, title, text: alerts.append(text))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    settings.tts_consent.setChecked(False)
+    settings._verify_model("tts")
+    assert "参考音频" in alerts[0] and not engine.pending("verify_model")
+    settings.tts_consent.setChecked(True)
+    settings._verify_model("tts")
+    assert engine.take("verify_model")["args"] == ("tts",)

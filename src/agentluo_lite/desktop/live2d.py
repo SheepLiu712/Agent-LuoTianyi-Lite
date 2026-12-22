@@ -7,8 +7,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter
+from PySide6.QtCore import QPointF, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
+from PySide6.QtWidgets import QWidget
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,31 @@ def prepare_live2d() -> bool:
     except Exception as exc:  # noqa: BLE001
         log.warning("原生 Live2D 初始化失败：%s: %s", type(exc).__name__, exc)
         return False
+
+
+class TouchRipple(QWidget):
+    """用独立透明控件绘制触摸圆环，避免改变模型渲染的 OpenGL 状态。"""
+
+    def __init__(self, parent: QWidget, center: QPointF) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(round(center.x()) - 66, round(center.y()) - 66, 132, 132)
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(400)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.valueChanged.connect(lambda _: self.update())
+        self.animation.finished.connect(self.deleteLater)
+        self.show()
+        self.animation.start()
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        progress = self.animation.currentValue()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(133, 136, 230, round(255 * (1 - progress))), 10))
+        painter.drawEllipse(QPointF(66, 66), 60 * progress, 60 * progress)
+        painter.end()
 
 
 class Live2DWidget(QOpenGLWidget):
@@ -188,6 +214,7 @@ class Live2DWidget(QOpenGLWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             area = self.hit_area(event.position().x(), event.position().y())
             if area:
+                TouchRipple(self, event.position())
                 self.touched.emit(area)
                 event.accept()
                 return

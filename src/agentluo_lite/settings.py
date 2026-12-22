@@ -32,6 +32,7 @@ from .paths import write_json_atomic
 from .redaction import redact
 from .secrets import SecretBindingError, SecretDecryptError, SecretError, SecretStore, normalize_url
 from .settings_schema import (
+    MAX_PREFERENCE_LENGTH,
     SETTINGS_SCHEMA_VERSION,
     SettingsValidationError,
     reference_audio_stems,
@@ -631,7 +632,10 @@ class ModelConfigService:
                     value = ""
                 if not isinstance(value, str):
                     raise ValueError("偏好字段必须是文本")
-                current[key] = value.strip()[:400]
+                if len(value.strip()) > MAX_PREFERENCE_LENGTH:
+                    label = dict(PREFERENCE_FIELDS)[key]
+                    raise ValueError(f"{label}最多允许 {MAX_PREFERENCE_LENGTH} 字，偏好未保存。")
+                current[key] = value.strip()
         self.settings.update({"preferences": current})
         return current
 

@@ -328,6 +328,9 @@ class SettingsDialog(QDialog):
     def _verify_model(self, purpose: str) -> None:
         if not self._ensure_profile_ready():
             return
+        if purpose == "tts" and not self.tts_consent.isChecked():
+            QMessageBox.information(self, "尚未授权", "请先允许上传台词和参考音频，再验证语音合成。")
+            return
         label = purpose_spec(purpose).label
         answer = QMessageBox.question(
             self, "验证模型（可能计费）",
@@ -408,14 +411,14 @@ class SettingsDialog(QDialog):
         form.addRow("称呼", self.pref_address)
         self.pref_expression = QComboBox()
         self.pref_expression.setEditable(True)
-        self.pref_expression.addItems(["", "活泼俏皮", "温柔体贴", "元气满满", "冷静简洁"])
+        self.pref_expression.addItems(["", "活泼可爱", "温柔可人", "文静恬淡"])
         self.pref_expression.setCurrentText("")
         form.addRow("表达风格", self.pref_expression)
         self.pref_personality = QLineEdit()
-        self.pref_personality.setPlaceholderText("希望天依表现出的性格特点")
+        self.pref_personality.setPlaceholderText("例如：温柔、耐心、善解人意（用逗号分隔）")
         form.addRow("性格特点", self.pref_personality)
         self.pref_background = QPlainTextEdit()
-        self.pref_background.setPlaceholderText("补充双方的相处背景（可留空）")
+        self.pref_background.setPlaceholderText("补充双方的相处背景（可留空，每项偏好最多 400 字）")
         self.pref_background.setFixedHeight(90)
         form.addRow("补充背景", self.pref_background)
         layout.addLayout(form)

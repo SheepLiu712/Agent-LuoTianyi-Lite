@@ -428,3 +428,27 @@ async def test_lite_backup_restore_roundtrip_and_bad_archive(paths, backend, tmp
         assert core.cached_tts_path(playback.plays[0]["message_id"]) == ""
     finally:
         await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_v050_preferences_survive_import_and_reject_silent_truncation(paths, backend, tmp_path):
+    core = make_core(paths, backend)
+    try:
+        data, files = make_v2_payload()
+        prefs = data["profile"]["preferences"]
+        prefs.update({"#sym:personality_text": "耐心，细致", "custom_context": "甲" * 401})
+        bad = package_v2(tmp_path / "long.zip", data, files)
+        with pytest.raises(ArchiveError, match="400"):
+            await core.preview_archive("upstream", str(bad))
+        prefs["custom_context"] = "一起学琴\n一起旅行"
+        good = package_v2(tmp_path / "ok.zip", data, files)
+        preview = await core.preview_archive("upstream", str(good))
+        await core.commit_archive(preview["preview_id"])
+        saved = (await core.bootstrap())["preferences"]
+        assert saved["personality"] == "耐心，细致"
+        assert saved["background"] == prefs["custom_context"]
+        with pytest.raises(ValueError, match="400"):
+            await core.save_preferences({"relationship": "搭档", "background": "甲" * 401})
+        assert (await core.bootstrap())["preferences"] == saved
+    finally:
+        await core.shutdown()

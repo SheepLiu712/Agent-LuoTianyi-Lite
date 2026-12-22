@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from agentluo_lite import chat as chat_module
+from agentluo_lite.core import CoreError
 from agentluo_lite.paths import InstallPaths
 from agentluo_lite.secrets import SecretBindingError, SecretStore
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until
@@ -44,6 +45,11 @@ async def test_one_key_config_verification_and_url_change_drops_key(paths, backe
             assert status["purposes"][purpose]["ready"], (purpose, status["purposes"][purpose])
             # 保存不等于验证成功
             assert status["purposes"][purpose]["verified"] is False
+        # 保存模型配置不代表同意上传参考音频
+        with pytest.raises(CoreError, match="参考音频"):
+            await core.verify_model("tts")
+        assert not backend.requests
+        await core.set_tts_consent(True)
         # 验证 embedding / rerank / chat / tts
         for purpose in ("chat", "embedding", "rerank", "tts"):
             result = await core.verify_model(purpose)
@@ -81,6 +87,12 @@ async def test_chat_staged_delivery_waits_for_actual_playback(paths, backend) ->
         rows = core.chat_db.query("SELECT * FROM messages WHERE role='assistant' ORDER BY seq")
         assert len(rows) == 1, rows
         assert "第一段话" in rows[0]["content"]
+        history = (await core.bootstrap())["history"]["messages"]
+        assert history[-1]["replay_path"] == playback.plays[0]["audio_path"]
+        assert any(
+            event["type"] == "message.updated" and event["message"].get("replay_path") == history[-1]["replay_path"]
+            for event in playback.events
+        )
         await asyncio.sleep(0.1)
         assert len(playback.plays) == 1
         # 播完第一段后才出现第二段
@@ -105,6 +117,9 @@ async def test_chat_staged_delivery_waits_for_actual_playback(paths, backend) ->
         ref = tts_reqs[0]["body"]["input"]["references"][0]["audio_data"]
         assert ref.startswith("data:audio/wav;base64,")
         assert "@voice1" in tts_reqs[0]["body"]["input"]["text_prompt"]
+        await core.clear_cache()
+        assert not any(m["replay_path"] for m in (await core.bootstrap())["history"]["messages"])
+        assert len([r for r in backend.requests if "SpeechSynthesizer" in r["url"]]) == 3
     finally:
         await core.shutdown()
 

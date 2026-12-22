@@ -1048,6 +1048,11 @@ class MainWindow(QMainWindow):
         self.set_status("近期上下文摘要或用户画像已更新。")
 
     def _ev_cache_cleared(self, event: dict[str, Any]) -> None:
+        for view in self.history.views():
+            if view.get("replay_path"):
+                updated = {**view, "replay_path": ""}
+                self._touch_history_message(updated)
+                self.history.upsert(updated, scroll=False)
         self.set_status("朗读缓存已清理。")
         if self.settings_dialog is not None:
             self.settings_dialog.refresh_cache()
@@ -1188,14 +1193,21 @@ class MainWindow(QMainWindow):
             self.stage.live.set_mouth(0.0)
 
     def play_local_voice(self, path: str, media_id: str = "") -> None:
-        if self.audio.is_playing and str((self.current_play_event or {}).get("kind") or "") in {"say", "sing"}:
+        event = self.current_play_event or {}
+        if event.get("kind") in {"say", "sing"} and self.audio.current_play_id == event.get("play_id"):
             self.set_status("正在播放天依的回复，请稍后再回放历史语音。")
+            return
+        if not Path(path).is_file():
+            self.set_status("语音文件已清理，无法回放。")
             return
         self.current_play_event = None
         self.audio.play_local(path, title=media_id)
         self.set_status("正在回放历史语音…")
 
     def _on_touch(self, area: str) -> None:
+        if (self.current_play_event or {}).get("kind") in {"say", "sing"} and self.audio.current_play_id:
+            return  # 正式发声时仅保留触摸圆环
+
         def done(payload: dict[str, Any]) -> None:
             if payload and payload.get("ok"):
                 value = payload.get("value") or {}

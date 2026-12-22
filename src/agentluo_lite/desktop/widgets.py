@@ -184,6 +184,8 @@ class MessageBubble(QWidget):
             self._add_media_image(media, content)
         elif kind == "voice" or (media and media.get("kind") == "audio" and kind != "sing"):
             self._add_voice(content, media)
+        elif view.get("replay_path"):
+            self._add_voice(content, {"available": True, "path": view["replay_path"], "id": view["id"]})
         else:
             text_label = QLabel(content)
             text_label.setWordWrap(True)
@@ -234,6 +236,7 @@ class MessageBubble(QWidget):
     def _add_voice(self, content: str, media: dict[str, Any] | None) -> None:
         label = QLabel(content or "[语音消息]")
         label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         label.setStyleSheet("color: #413442; font-size: 14px;")
         self._body.addWidget(label)
         if media and media.get("available") and media.get("path"):
