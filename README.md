@@ -6,7 +6,7 @@
 - **形态**：PySide6 Widgets 桌面窗口 + 原生 Live2D（`live2d-py`），单一 Python 进程与进程内事件循环；不启动本地服务、不监听端口。
 - **边界**：不含账号/登录/麦克风/录音/实时通话/自动学歌/外部采集/自动更新/主动普通动态；动态检查仅对用户新帖或新评论回应。
 - **数据**：安装根目录下 `data/` 本地保存；密钥使用 Windows DPAPI 加密并绑定服务地址；备份、日志、缓存与索引分离。
-- **分支**：`feat/agentluochat-lite`。仓库里保留的 `luotianyi/`、`assets/` 与 `tests/test_*.py` 属于此前 `dev` 旧实现参考，新的安装入口与测试以 `src/agentluo_lite/`、`tests/agentluochat/`、`tools/` 为准。
+- **开发入口**：当前实现位于 src/agentluo_lite/，测试位于 	ests/agentluochat/，构建使用 scripts/build_agentluochat_windows.ps1。旧版保留于 Git 历史。见[重构规格](docs/spec/AgentluoChat-Lite/REFACTOR.md)。
 
 > ⚠️ 随包资源（Live2D 模型、参考音频、预制触摸语音、固定歌曲资料与两首裁剪唱段）来自旧仓库/上游。发布者已确认再分发许可（2026-12-22），详见 [`NOTICE.md`](NOTICE.md)。本轮修正范围和证据见[验证记录第 8 节](docs/agentluochat-lite-verification.md#8-2026-12-21-修正记录)、[核心与存储复审](docs/agentluochat-lite-gate1.md)和[桌面与启动复审](docs/agentluochat-lite-gate2.md)。
 
