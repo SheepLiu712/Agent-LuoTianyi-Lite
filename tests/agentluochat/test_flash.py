@@ -116,3 +116,56 @@ async def test_flash_delivery(paths, backend, monkeypatch, end):
         assert "今天过得怎么样" in (await core.bootstrap())["history"]["messages"][-1]["content"]
     finally:
         await core.shutdown()
+
+
+@pytest.mark.parametrize("action", ["receive", "stop", "fail", "tray", "replace", "silent"])
+async def test_flash_caption_waits_for_first_chunk(paths, backend, monkeypatch, action):
+    core = make_core(paths, backend)
+    monkeypatch.setattr(timing, "WAIT_AFTER_INPUT", 0.01)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stream(text, endpoint):
+        started.set()
+        await release.wait()
+        if action == "fail":
+            raise ConnectionError()
+        yield b"\x01\x02" * 1000
+
+    monkeypatch.setattr(core.client, "stream_tts", stream)
+    try:
+        await core.save_one_key("sk-test", "ws-test")
+        await core.set_tts_consent(True)
+        await core.set_auto_read(action != "silent")
+        playback = AutoPlayback(core)
+        events = playback.events
+        backend.chat_responses.append(["[欣喜]小笼包！"])
+        await core.start()
+        await core.send_text("吃什么")
+        if action != "silent":
+            await asyncio.wait_for(started.wait(), 4)
+            assert not any(e["type"] == "present_segment" for e in events)
+            assert not any(m["role"] == "assistant" for m in (await core.bootstrap())["history"]["messages"])
+            if action == "stop":
+                await core.stop_playback()
+            elif action == "tray":
+                await core.set_window_state("tray")
+            elif action == "replace":
+                backend.chat_responses.append(["[欣喜]改吃面条！"])
+                await core.send_text("换一个")
+            release.set()
+        expected = "改吃面条！" if action == "replace" else "小笼包！"
+        await wait_until(lambda: any(e["type"] == "present_segment" and expected in e["message"]["content"] for e in events))
+        shown = [e["message"]["content"] for e in events if e["type"] == "present_segment"]
+        assert shown == [expected]
+        if action in ("receive", "replace"):
+            await wait_until(lambda: bool(playback.plays))
+            kinds = [e["type"] for e in events]
+            assert kinds.index("present_segment") < kinds.index("play")
+        else:
+            assert not playback.plays
+            assert any(e["type"] == "tts.error" for e in events) == (action == "fail")
+        if action == "silent":
+            assert not started.is_set()
+    finally:
+        await core.shutdown()

@@ -35,7 +35,7 @@ def build_models_tab(dialog: SettingsDialog) -> None:
     mode = dialog._section(layout, "配置模式", (
         "OneKey 使用阿里云百炼北京地域的默认模型。详细配置可分别设置六种用途。切换模式不会保存或覆盖配置。\n\n"
         "聊天和功能模型接收消息与选入的记忆，图片理解接收图片，语音合成接收台词与参考音频，向量化和重排接收记忆与查询。\n\n"
-        "保存只记录配置。验证会向所选服务发出真实请求，可能计费。失败时不会自动更换服务或密钥。"
+        "OneKey 经确认后会初始化长期回忆和可用的音色。详细配置可单独保存和验证各项，验证可能计费。失败时不会自动更换服务或密钥。"
     ))
     choices = QHBoxLayout()
     choices.setSpacing(32)
@@ -51,7 +51,7 @@ def build_models_tab(dialog: SettingsDialog) -> None:
     one_layout.setContentsMargins(0, 0, 0, 0)
     one = dialog._section(one_layout, "百炼一键配置", (
         "填写阿里云百炼北京地域的 API Key（服务密钥）。密钥加密保存在本机，保存后不回显。使用语音合成还需填写业务空间编号。\n\n"
-        "保存会覆盖六种用途的服务地址和模型名，共用这一把密钥，并清空原有验证状态。切换到详细配置可逐项验证。"
+        "确认后覆盖六项配置并清空验证状态，开启图片、主动发言和长期回忆，后台建立或复用索引。填写业务空间编号后还会开启自动朗读并复用或注册活泼音色。"
     ))
     form = QFormLayout()
     form.setSpacing(12)
@@ -60,17 +60,17 @@ def build_models_tab(dialog: SettingsDialog) -> None:
     dialog.one_key.setPlaceholderText("输入百炼 API Key")
     form.addRow("API Key", dialog.one_key)
     dialog.one_workspace = QLineEdit()
-    dialog.one_workspace.setPlaceholderText("选填，语音合成需要")
+    dialog.one_workspace.setPlaceholderText("选填，留空仅跳过语音朗读")
     form.addRow("业务空间编号", dialog.one_workspace)
     one.addLayout(form)
-    save_one = QPushButton("保存一键配置")
-    save_one.setStyleSheet(PRIMARY_BUTTON_STYLE)
-    save_one.clicked.connect(dialog._save_one_key)
+    dialog.save_one = QPushButton("一键启用")
+    dialog.save_one.setStyleSheet(PRIMARY_BUTTON_STYLE)
+    dialog.save_one.clicked.connect(dialog._save_one_key)
     actions = QHBoxLayout()
     dialog.one_status = QLabel()
     dialog.one_status.setObjectName("hintLabel")
     actions.addWidget(dialog.one_status, 1)
-    actions.addWidget(save_one)
+    actions.addWidget(dialog.save_one)
     one.addLayout(actions)
     layout.addWidget(dialog.one_panel)
 

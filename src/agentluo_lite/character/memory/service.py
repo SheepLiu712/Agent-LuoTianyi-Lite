@@ -431,8 +431,10 @@ class MemoryService:
                 processed_ids.update(str(c["id"]) for c in batch)
                 emit(len(processed_ids), max(total, len(processed_ids)), phase)
 
-            for start in range(0, len(initial), 16):
-                await embed_batch(initial[start : start + 16], "snapshot")
+            # 百炼 text-embedding-v4 单次最多接收 10 条文本。
+            batch_size = 10
+            for start in range(0, len(initial), batch_size):
+                await embed_batch(initial[start : start + batch_size], "snapshot")
             # 补齐构建期间新增的材料（稳定快照之后写入的）
             for _round in range(8):
                 current = await self._run_settled(self.db.all_chunks)
@@ -440,8 +442,8 @@ class MemoryService:
                 if not pending:
                     break
                 emit(len(processed_ids), len(current), "catch_up")
-                for start in range(0, len(pending), 16):
-                    await embed_batch(pending[start : start + 16], "catch_up")
+                for start in range(0, len(pending), batch_size):
+                    await embed_batch(pending[start : start + batch_size], "catch_up")
             final_chunks = await self._run_settled(self.db.all_chunks)
             final_ids = {str(c["id"]) for c in final_chunks}
             if final_ids != processed_ids:

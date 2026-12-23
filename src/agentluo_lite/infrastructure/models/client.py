@@ -498,14 +498,25 @@ class ModelClient:
         return sorted(parsed, key=lambda pair: (-pair[1], pair[0]))
 
     # ---------- 语音合成 ----------
-    async def stream_tts(self, text: str, endpoint: Endpoint) -> AsyncIterator[bytes]:
+    async def prepare_flash_voice(self, endpoint: Endpoint) -> str:
         ep = self._resolve_endpoint("tts", endpoint)
-        if self._closed or ep.model != FLASH_MODEL or not text.strip() or self.flash_voice is None:
-            raise ModelError("Flash 朗读配置或台词无效")
+        if self._closed or ep.model != FLASH_MODEL or self.flash_voice is None:
+            raise ModelError("Flash 朗读配置无效")
         if not self.config.settings.get("tts.enrollment", False) or not self.config.tts_consent():
             raise ModelError("请先允许上传参考音频并注册百炼音色")
         try:
-            voice = await self.flash_voice.resolve(ep, self._request_json)
+            return await self.flash_voice.resolve(ep, self._request_json)
+        except FlashError as exc:
+            raise ModelError(str(exc)) from exc
+        except (OSError, ValueError, KeyError) as exc:
+            raise ModelError(f"Flash 音色加载失败（{type(exc).__name__}）") from exc
+
+    async def stream_tts(self, text: str, endpoint: Endpoint) -> AsyncIterator[bytes]:
+        if not text.strip():
+            raise ModelError("Flash 朗读台词为空")
+        ep = self._resolve_endpoint("tts", endpoint)
+        voice = await self.prepare_flash_voice(ep)
+        try:
             async with aclosing(stream_pcm(ep, voice, text)) as chunks:
                 async for chunk in chunks:
                     yield chunk

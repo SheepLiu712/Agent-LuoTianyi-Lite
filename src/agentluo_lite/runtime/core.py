@@ -611,9 +611,34 @@ class Core:
     def models_status(self) -> dict[str, Any]:
         return self.settings.models_status()
 
-    async def save_one_key(self, api_key: str, workspace_id: str | None = None) -> dict[str, Any]:
-        self._require_not_paused()
-        return await self.settings.save_one_key(api_key, workspace_id)
+    async def save_one_key(
+        self, api_key: str, workspace_id: str | None = None, *, activate: bool = False,
+    ) -> dict[str, Any]:
+        """无授权的配置写入不联网。桌面 OneKey 经统一确认后同时启用可用功能。"""
+        permit = self._admit_operation()
+        try:
+            if activate and self._index_is_live():
+                raise CoreError("正在建立长期回忆索引，请等待完成或取消后再使用 OneKey")
+            version = self.profile.version
+            result = await self.settings.save_one_key(api_key, workspace_id, activate=activate)
+            if not activate:
+                return result
+
+            voice = self.config.endpoint("tts")
+            state = await self.memory_status()
+            if state["state"] != "ready":
+                await self.start_build_index(expected_profile_version=version)
+                state = await self.memory_status()
+            await self.events.emit("memory.index_updated", **state)
+
+            if voice.ready:
+                try:
+                    await self.client.prepare_flash_voice(voice)
+                except ModelError as exc:
+                    raise CoreError(f"配置已保存，音色初始化失败。请在详细配置中验证语音合成。{exc}") from exc
+            return result
+        finally:
+            permit.release()
 
     async def save_manual_model(self, purpose: str, **fields: Any) -> dict[str, Any]:
         self._require_not_paused()
