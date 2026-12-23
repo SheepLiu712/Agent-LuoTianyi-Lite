@@ -7,11 +7,10 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QDir, QPoint, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QDir, QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -19,7 +18,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -31,144 +29,26 @@ from PySide6.QtWidgets import (
 from agentluo_lite.desktop.audio import AudioController
 from agentluo_lite.desktop.call_records import CallRecordsDialog
 from agentluo_lite.desktop.engine import EngineThread
-from agentluo_lite.desktop.live2d import Live2DWidget
 from agentluo_lite.desktop.moments_dialog import MomentsDialog
 from agentluo_lite.desktop.settings_dialog import SettingsDialog
 from agentluo_lite.desktop.styles import (
-    INPUT_STYLE,
-    PRIMARY_BUTTON_STYLE,
     TOOL_BUTTON_STYLE,
     VOLUME_STYLE,
     WINDOW_STYLE,
 )
 from agentluo_lite.desktop.view_state import merge_history_snapshot, merge_older_messages, normalize_memory_state
-from agentluo_lite.desktop.widgets import ArchiveChooseDialog, HistoryList
+from agentluo_lite.desktop.widgets import HistoryList
 from agentluo_lite.interaction.speech import replay_action
+from agentluo_lite.runtime.commands import Command
+
+from .archive_flow import ArchiveFlow
+from .chat_input import ChatInput
+from .first_run import FirstRunDialog
+from .stage import StageWidget
 
 log = logging.getLogger(__name__)
 
 WM_SHOWWINDOW = 0x0018
-
-COUNT_LABELS = {
-    "conversations": "旧消息", "media": "媒体记录", "dynamic_posts": "旧动态", "dynamic_comments": "旧评论",
-    "memories": "记忆内容", "memory_objects": "记忆对象", "call_sessions": "通话记录", "chat_rounds": "旧轮次",
-    "contexts": "上下文摘要", "files": "备份文件",
-}
-
-
-class StageWidget(QWidget):
-    touched = Signal(str)
-
-    def __init__(self, resources: Path, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.live = Live2DWidget(resources, self)
-        self.live.touched.connect(self.touched.emit)
-        self.frames = [QPixmap(str(resources / "gui" / f"thinking_bubble{i}.png")) for i in range(1, 4)]
-        self.frame = 0
-        self.thinking = QLabel(self)
-        self.thinking.hide()
-        self.animation = QTimer(self, interval=500)
-        self.animation.timeout.connect(self._next_frame)
-        self.lyric = QLabel(self)
-        self.lyric.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lyric.setWordWrap(True)
-        self.lyric.setStyleSheet("background: rgba(31,51,64,175); color: white; border-radius: 12px; font-size: 16px;")
-        self.lyric.hide()
-        for label in (self.thinking, self.lyric):
-            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self.live.setGeometry(self.rect())
-        self.lyric.setGeometry(18, self.height() - 82, self.width() - 36, 52)
-        self._draw_frame()
-
-    def _draw_frame(self) -> None:
-        pix = self.frames[self.frame].scaledToWidth(max(1, self.width() // 4), Qt.TransformationMode.SmoothTransformation)
-        self.thinking.setPixmap(pix)
-        self.thinking.adjustSize()
-        self.thinking.move(int((self.width() - pix.width()) * 0.94), int(self.height() * 0.15))
-
-    def _next_frame(self) -> None:
-        self.frame = (self.frame + 1) % len(self.frames)
-        self._draw_frame()
-
-    def set_thinking(self, visible: bool) -> None:
-        self.thinking.setVisible(visible)
-        if visible:
-            self.animation.start()
-        else:
-            self.animation.stop()
-
-    def show_lyric(self, text: str | None) -> None:
-        if text is None:
-            self.lyric.hide()
-            return
-        self.lyric.setText("♪ " + text)
-        self.lyric.show()
-        self.lyric.raise_()
-
-
-class ChatInput(QPlainTextEdit):
-    submitted = Signal()
-    typing = Signal()
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setPlaceholderText("说点什么吧…（Enter 发送，Shift+Enter 换行）")
-        self.setFixedHeight(120)
-        self.setStyleSheet(INPUT_STYLE)
-        self.textChanged.connect(self.typing.emit)
-        self.send = QPushButton("发送", self)
-        self.send.setFixedSize(80, 30)
-        self.send.setStyleSheet(PRIMARY_BUTTON_STYLE + "QPushButton { padding: 0; }")
-        self.send.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.send.clicked.connect(self.submitted)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        super().resizeEvent(event)
-        self.send.move(self.width() - 90, self.height() - 40)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
-            self.submitted.emit()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-
-class FirstRunDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.choice = "blank"
-        self.setWindowTitle("欢迎使用 AgentluoChat Lite")
-        self.resize(560, 330)
-        layout = QVBoxLayout(self)
-        title = QLabel("欢迎回来～")
-        title.setStyleSheet("font-size: 22px; font-weight: 600; color: #1F3340;")
-        layout.addWidget(title)
-        info = QLabel(
-            "这是一份独立、单人的本地桌面程序。你可以先直接空白起步（之后在设置里填模型密钥），"
-            "也可以导入原项目的 v2 完整归档，或恢复之前创建的 Lite 整档备份。\n\n"
-            "你的聊天、图片、记忆和设置都只保存在本安装目录的 data 文件夹中；程序不会开启本地端口，也不含录音或登录功能。"
-        )
-        info.setWordWrap(True)
-        layout.addWidget(info)
-        buttons = QVBoxLayout()
-        for text, choice in (
-            ("空白起步（直接进入）", "blank"),
-            ("导入原项目完整包（v2 / all）", "import"),
-            ("恢复 Lite 整档备份", "restore"),
-        ):
-            btn = QPushButton(text)
-            btn.clicked.connect(lambda _=False, c=choice: self._choose(c))
-            buttons.addWidget(btn)
-        layout.addLayout(buttons)
-
-    def _choose(self, choice: str) -> None:
-        self.choice = choice
-        self.accept()
-
 
 class MainWindow(QMainWindow):
     def __init__(
@@ -389,7 +269,7 @@ class MainWindow(QMainWindow):
 
     def call(
         self,
-        method: str,
+        method: Command,
         args: tuple[Any, ...] = (),
         kwargs: dict[str, Any] | None = None,
         callback: Callable[[dict[str, Any]], None] | None = None,
@@ -1146,148 +1026,15 @@ class MainWindow(QMainWindow):
         self.audio.set_volume(volume)
 
     # ================================================================== 归档流程
-    @staticmethod
-    def _preview_text(preview: dict[str, Any]) -> str:
-        kind = str(preview.get("kind") or "")
-        lines: list[str] = []
-        if kind == "upstream":
-            lines.append("类型：原项目 v2 完整个人归档（scope=all）")
-            lines.append(f"导出时间：{preview.get('exported_at') or '未知'}")
-        else:
-            lines.append("类型：AgentluoChat-Lite 整档备份")
-            lines.append(f"备份时间：{preview.get('exported_at') or '未知'}")
-        lines.append(f"来源：{preview.get('path', '')}")
-        counts = preview.get("counts") or {}
-        if counts:
-            lines.append("内容数量：")
-            for key, value in counts.items():
-                lines.append(f"  · {COUNT_LABELS.get(key, key)}：{value}")
-        if preview.get("media_missing"):
-            lines.append(f"缺失媒体：{preview.get('media_missing')} 项（将保留占位，无法回放/预览）")
-        warnings = preview.get("warnings") or []
-        if warnings:
-            lines.append("归档警告：")
-            for warning in warnings[:8]:
-                lines.append(f"  - {str(warning)[:160]}")
-            if len(warnings) > 8:
-                lines.append(f"  … 另有 {len(warnings) - 8} 条警告")
-        return "\n".join(lines)
-
-    def _do_preview(self, kind: str, path: str, on_previewed: Callable[[dict[str, Any]], None]) -> None:
-        self.set_status("正在只读校验归档并生成预览…（不会调用模型）")
-
-        def got(payload: dict[str, Any]) -> None:
-            if not payload or not payload.get("ok"):
-                self.set_status("归档预览失败：" + str((payload or {}).get("error") or ""))
-                QMessageBox.warning(self, "归档预览失败", str((payload or {}).get("error") or "无法读取该归档"))
-                return
-            on_previewed(payload.get("value") or {})
-
-        self.call("preview_archive", (kind, path), {}, got)
-
-    def _choose_archive(self, title: str, *, allow_dir: bool = False) -> str:
-        dialog = ArchiveChooseDialog(self, title, allow_dir=allow_dir)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return ""
-        return dialog.path
-
     def import_upstream_flow(self) -> None:
-        if self._quitting or not self._ready:
-            return
-        if not self._profile_ready:
-            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
-            return
-        if not bool((self.boot.get("profile") or {}).get("import_available")):
-            QMessageBox.information(self, "入口已关闭", "当前档案已有个人交互，或已经导入/恢复过档案，不能再导入原项目数据。")
-            return
-        path = self._choose_archive("选择原项目 v2 完整归档（ZIP 或已解压目录）", allow_dir=True)
-        if not path:
-            return
-        self._do_preview("upstream", path, self._confirm_import_preview)
-
-    def _confirm_import_preview(self, preview: dict[str, Any]) -> None:
-        text = self._preview_text(preview) + (
-            "\n\n导入会创建一份全新的本地档案并切换过去；旧消息、旧动态只读，旧帖已读且不重新触发回复；"
-            "旧通话只保留只读记录；不调用模型，不消耗密钥额度。\n"
-            "导入成功后原项目导入入口将关闭。确认导入吗？"
-        )
-        if QMessageBox.question(self, "确认导入原项目归档", text) != QMessageBox.StandardButton.Yes:
-            self.set_status("已取消导入。")
-            return
-        preview_id = str(preview.get("preview_id") or "")
-        self.set_status("正在导入并校验归档…")
-
-        def done(payload: dict[str, Any]) -> None:
-            if payload and payload.get("ok"):
-                value = payload.get("value") or {}
-                QMessageBox.information(self, "导入完成", f"已导入到新档案：{value.get('profile_version', '')}。\n可在历史消息与动态中查看旧记录。")
-                self.set_status("原项目归档已导入；导入入口已关闭。")
-                self._reload_all()
-            else:
-                self.set_status("导入失败：" + str((payload or {}).get("error") or ""))
-                QMessageBox.warning(self, "导入失败", str((payload or {}).get("error") or "归档未导入，当前档案未改变"))
-
-        self.call("commit_archive", (preview_id,), {}, done)
+        ArchiveFlow(self).import_upstream_flow()
 
     def restore_lite_flow(self) -> None:
-        if self._quitting or not self._ready:
-            return
-        if not self._profile_ready:
-            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
-            return
-        path = self._choose_archive("选择 Lite 整档备份（ZIP）")
-        if not path:
-            return
-        self._do_preview("lite", path, self._confirm_restore_preview)
-
-    def _confirm_restore_preview(self, preview: dict[str, Any]) -> None:
-        text = self._preview_text(preview) + (
-            "\n\n恢复会用备份整档替换当前档案（聊天、记忆正本、动态与已读、头像、偏好与非敏感设置），不会合并；"
-            "当前档案中晚于备份的内容不会出现在新档案里。恢复需要重新确认建立长期回忆索引；不会恢复密钥、朗读缓存或索引。\n"
-            "恢复失败会保留当前档案。确认整档替换吗？"
-        )
-        if QMessageBox.warning(self, "确认整档恢复", text, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
-            self.set_status("已取消恢复。")
-            return
-        preview_id = str(preview.get("preview_id") or "")
-        self.set_status("正在恢复整档备份…")
-
-        def done(payload: dict[str, Any]) -> None:
-            if payload and payload.get("ok"):
-                value = payload.get("value") or {}
-                QMessageBox.information(self, "恢复完成", f"已从备份恢复到新档案：{value.get('profile_version', '')}。\n长期回忆索引需要在设置中确认后重新建立。")
-                self.set_status("整档备份已恢复；长期回忆索引需要确认后重建。")
-                self._reload_all()
-            else:
-                self.set_status("恢复失败：" + str((payload or {}).get("error") or ""))
-                QMessageBox.warning(self, "恢复失败", str((payload or {}).get("error") or "恢复未完成，当前档案未改变"))
-
-        self.call("commit_archive", (preview_id,), {"mode": "replace", "confirm_replace": True}, done)
+        ArchiveFlow(self).restore_lite_flow()
 
     def create_backup_flow(self) -> None:
-        if self._quitting or not self._ready:
-            return
-        if not self._profile_ready:
-            self.set_status("档案正在切换或载入失败，请先在设置中点击“重试载入档案”")
-            return
-        default_name = "agentluo-lite-backup.zip"
-        path, _ = QFileDialog.getSaveFileName(self, "保存 Lite 整档备份", default_name, "Lite 备份 (*.zip)")
-        if not path:
-            return
-        if not path.lower().endswith(".zip"):
-            path += ".zip"
-        self.set_status("正在创建整档备份（短暂暂停新交互，快照后即恢复）…")
+        ArchiveFlow(self).create_backup_flow()
 
-        def done(payload: dict[str, Any]) -> None:
-            if payload and payload.get("ok"):
-                saved = str((payload.get("value") or {}).get("path") or path)
-                self.set_status(f"整档备份已创建：{saved}")
-                QMessageBox.information(self, "备份完成", f"整档备份已保存到：\n{saved}\n\n备份不包含密钥、朗读缓存、索引、日志与随包资源。")
-            else:
-                self.set_status("创建备份失败：" + str((payload or {}).get("error") or ""))
-                QMessageBox.warning(self, "创建备份失败", str((payload or {}).get("error") or ""))
-
-        self.call("backup", (path,), {}, done)
 
     # ================================================================== 窗口 / 托盘 / 退出
     @property
