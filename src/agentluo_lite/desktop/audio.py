@@ -6,8 +6,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PySide6.QtCore import QObject, QUrl, Signal
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QAudioBuffer, QAudioBufferOutput, QAudioFormat, QAudioOutput, QMediaPlayer
 
 log = logging.getLogger(__name__)
 
@@ -15,6 +16,7 @@ log = logging.getLogger(__name__)
 class AudioController(QObject):
     """收到核心 play 事件后播放本地文件；只在自然播完或失败时回报一次终态。"""
 
+    mouth_level = Signal(float)
     finished = Signal(str, str)  # play_id, status(completed/failed)
     progress = Signal(str, int, int)  # play_id, position_ms, duration_ms
 
@@ -23,6 +25,14 @@ class AudioController(QObject):
         self._player = QMediaPlayer(self)
         self._output = QAudioOutput(self)
         self._player.setAudioOutput(self._output)
+        # 读取同一播放器解码后的音频，不二次播放或访问麦克风。
+        fmt = QAudioFormat()
+        fmt.setSampleRate(32000)
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Float)
+        self._samples = QAudioBufferOutput(fmt, self)
+        self._samples.audioBufferReceived.connect(self._on_samples)
+        self._player.setAudioBufferOutput(self._samples)
         self._volume = 0.8
         self._output.setVolume(self._volume)
         self._current: dict[str, Any] | None = None
@@ -102,6 +112,7 @@ class AudioController(QObject):
         self._stop_player_silently()
 
     def _stop_player_silently(self) -> None:
+        self.mouth_level.emit(0.0)
         try:
             self._player.stop()
             self._player.setSource(QUrl())
@@ -122,6 +133,7 @@ class AudioController(QObject):
         play_id = str(self._current.get("play_id") or "")
         local = self._local
         self._current = None
+        self.mouth_level.emit(0.0)
         if not local and play_id:
             if delay_by_event_loop:
                 from PySide6.QtCore import QTimer
@@ -131,6 +143,15 @@ class AudioController(QObject):
                 self.finished.emit(play_id, status)
         elif local:
             self.progress.emit(play_id, 0, 0)
+
+    def _on_samples(self, buffer: QAudioBuffer) -> None:
+        if self._manual_stop or self._current is None or not buffer.frameCount():
+            self.mouth_level.emit(0.0)
+            return
+        samples = np.frombuffer(buffer.constData(), dtype=np.float32, count=buffer.frameCount())
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        # 略去底噪，按随包人声的均方根振幅映射到闭嘴至全开。
+        self.mouth_level.emit(min(1.0, max(0.0, (rms - 0.003) * 10.0)))
 
     def _on_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
         if self._current is None or self._manual_stop:

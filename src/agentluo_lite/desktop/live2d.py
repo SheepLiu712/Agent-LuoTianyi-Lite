@@ -82,7 +82,8 @@ class Live2DWidget(QOpenGLWidget):
         self.error = ""
         self._expression = "微笑脸"
         self._mouth = 0.0
-        self._gaze = (0.0, 0.0)
+        self._gaze = QPointF()
+        self._target = QPointF()
         self._ids: list[str] = []
         self._projection = self._load_projection()
         self._gl = None
@@ -132,22 +133,17 @@ class Live2DWidget(QOpenGLWidget):
             except Exception:  # noqa: BLE001
                 pass
         if self.model is not None:
-            try:
-                self.model.Resize(int(w), int(h))
-            except Exception:  # noqa: BLE001
-                pass
+            self.model.Resize(int(w), int(h))
+            self._target = self._gaze = QPointF()
+            self.model.Drag(w / 2, h / 2)
 
     def paintGL(self) -> None:  # noqa: N802
         if self._gl is not None and self.ready and self.model is not None:
             gl = self._gl
             gl.glClearColor(0.0, 0.0, 0.0, 1.0)
             gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
-            try:
-                self.model.SetParameterValue("ParamMouthOpenY", float(max(0.0, min(1.0, self._mouth))), 1.0)
-                self.model.SetParameterValue("ParamEyeBallX", float(max(-1.0, min(1.0, self._gaze[0]))), 1.0)
-                self.model.SetParameterValue("ParamEyeBallY", float(max(-1.0, min(1.0, self._gaze[1]))), 1.0)
-            except Exception:  # noqa: BLE001
-                pass
+            # 随包模型闭嘴为 -1。播放层提供的是归一化开合度，0 表示静音。
+            self.model.SetParameterValue("ParamMouthOpenY", 2.0 * self._mouth - 1.0, 1.0)
             self.model.Update()
             # Windows 下透明的 OpenGL 控件会遮住父窗口背景，在同一帧内先画房间再画模型。
             with QPainter(self) as painter:
@@ -166,6 +162,12 @@ class Live2DWidget(QOpenGLWidget):
         painter.end()
 
     def timerEvent(self, event: Any) -> None:  # noqa: N802
+        if self.ready and self._gaze != self._target:
+            # 与双端版相同，每帧向指针靠近 15%，交给模型联动眼睛、头部和身体。
+            delta = self._target - self._gaze
+            self._gaze = self._target if QPointF.dotProduct(delta, delta) <= 1 else self._gaze + delta * 0.15
+            point = self._gaze + QPointF(self.width() / 2, self.height() / 2)
+            self.model.Drag(point.x(), point.y())
         self.update()
 
     # ------------------------------------------------------------------ 控制
@@ -187,9 +189,6 @@ class Live2DWidget(QOpenGLWidget):
     def set_mouth(self, level: float) -> None:
         self._mouth = max(0.0, min(1.0, float(level)))
 
-    def set_gaze(self, x: float, y: float) -> None:
-        self._gaze = (float(x), float(y))
-
     def expression_ids(self) -> list[str]:
         return list(self._ids)
 
@@ -210,14 +209,13 @@ class Live2DWidget(QOpenGLWidget):
         return None
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if self.width() > 0 and self.height() > 0:
-            nx = (event.position().x() / self.width()) * 2.0 - 1.0
-            ny = 1.0 - (event.position().y() / self.height()) * 2.0
-            self.set_gaze(nx * 0.7, ny * 0.5)
+        pos = event.position()
+        center = QPointF(self.width() / 2, self.height() / 2)
+        self._target = pos - center if self.rect().contains(pos.toPoint()) else QPointF()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event: Any) -> None:  # noqa: N802
-        self.set_gaze(0.0, 0.0)
+        self._target = QPointF()
         super().leaveEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
