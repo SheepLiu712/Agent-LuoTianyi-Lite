@@ -7,15 +7,13 @@ import json
 import logging
 import time
 import uuid
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from agentluo_lite.character.cognition.generation import ReplyGenerator
-from agentluo_lite.character.cognition.prompts import PromptLibrary, ReplyDraft
+from agentluo_lite.character.cognition.prompts import PromptLibrary
 from agentluo_lite.character.cognition.reply_text import (
     ToneMapper,
-    build_sound_content,
 )
 from agentluo_lite.character.memory.maintenance import MaintenanceService
 from agentluo_lite.character.memory.service import MemoryService
@@ -31,35 +29,11 @@ from agentluo_lite.infrastructure.textutil import row_meta
 from agentluo_lite.infrastructure.timeutil import local_iso, now_iso
 from agentluo_lite.interaction.touch import TouchService
 
+from . import timing
+from .delivery import SegmentDelivery
+from .round import ActiveRound
+
 log = logging.getLogger(__name__)
-
-WAIT_AFTER_INPUT = 1.0
-WAIT_AFTER_TYPING = 10.0
-MAX_PICKER_WAIT = 60.0
-PROACTIVE_IDLE = 30.0
-PROACTIVE_HALF_LIFE = 60.0
-PROACTIVE_THRESHOLD = 0.5
-
-
-@dataclass
-class ActiveRound:
-    round_id: str
-    inputs: list[dict[str, Any]]
-    proactive: bool = False
-    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=32))
-    generation_task: asyncio.Task | None = None
-    delivery_task: asyncio.Task | None = None
-    first_delivered: bool = False
-    cancelled: bool = False
-    sound_stopped: bool = False
-    generation_error: str | None = None
-    segment_index: int = 0
-    synth_task: asyncio.Task | None = None
-    play_future: asyncio.Future | None = None
-    current_play_id: str | None = None
-    finished: bool = False
-    settlement_task: asyncio.Task | None = None
-
 
 class ChatService:
     def __init__(
@@ -92,7 +66,6 @@ class ChatService:
         self.singing = singing
         self.touch_service = touch
         self.events = events
-        self.tts_reference_loader = tts_reference_loader
         self._pause_guard = pause_guard or (lambda: False)
         self.tts_cache_dir = Path(cache_dir) / "tts"
         self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -120,6 +93,12 @@ class ChatService:
         self._picker_opened_at: float | None = None
         self._tray = False
         self._exiting = False
+        self.delivery = SegmentDelivery(
+            db=db, events=events, config=config, client=client, singing=singing,
+            expression_map=self._expression_map, tts_cache_dir=self.tts_cache_dir,
+            tts_reference_loader=tts_reference_loader, message_view=self.message_view,
+            exiting=lambda: self._exiting, in_tray=lambda: self._tray,
+        )
         # proactive
         self._proactive_opportunity = False
         self._proactive_idle_since: float | None = None
@@ -482,10 +461,8 @@ class ChatService:
         return {"ok": True}
 
     async def playback_ended(self, play_id: str, status: str) -> None:
-        rt = self._current
-        if rt is None or rt.current_play_id != play_id or rt.play_future is None or rt.play_future.done():
-            return
-        rt.play_future.set_result(status if status in {"completed", "stopped", "failed"} else "failed")
+        if self._current is not None:
+            self._current.playback_ended(play_id, status)
 
     async def set_window_state(self, state: str) -> None:
         self._tray = state == "tray"
@@ -558,14 +535,11 @@ class ChatService:
     def _deadline(self) -> float | None:
         if not self._pending:
             return None
-        candidates: list[float] = []
-        if self._last_input_at is not None:
-            candidates.append(self._last_input_at + WAIT_AFTER_INPUT)
-        if self._typing_active and self._last_typing_at is not None:
-            candidates.append(self._last_typing_at + WAIT_AFTER_TYPING)
-        if self._picker_open and self._picker_opened_at is not None:
-            candidates.append(self._picker_opened_at + MAX_PICKER_WAIT)
-        return max(candidates) if candidates else None
+        return timing.input_deadline(
+            self._last_input_at,
+            self._last_typing_at if self._typing_active else None,
+            self._picker_opened_at if self._picker_open else None,
+        )
 
     def _next_timeout(self) -> float:
         now = self._clock()
@@ -578,16 +552,7 @@ class ChatService:
         if self._can_proactive():
             if self._proactive_idle_since is not None:
                 elapsed = now - self._proactive_idle_since
-                if elapsed < PROACTIVE_IDLE:
-                    timeouts.append(PROACTIVE_IDLE - elapsed)
-                else:
-                    heat = 0.5 ** ((elapsed - PROACTIVE_IDLE) / PROACTIVE_HALF_LIFE)
-                    if heat > PROACTIVE_THRESHOLD:
-                        # 何时衰减到阈值
-                        remain = PROACTIVE_HALF_LIFE * (math_log2(heat / PROACTIVE_THRESHOLD))
-                        timeouts.append(max(0.05, remain))
-                    else:
-                        timeouts.append(0.0)
+                timeouts.append(timing.proactive_delay(elapsed))
         return min(timeouts) if timeouts else 1.0
 
     def _can_proactive(self) -> bool:
@@ -633,12 +598,10 @@ class ChatService:
                 if self._proactive_idle_since is None:
                     self._proactive_idle_since = now
                 elapsed = now - self._proactive_idle_since
-                if elapsed >= PROACTIVE_IDLE:
-                    heat = 0.5 ** ((elapsed - PROACTIVE_IDLE) / PROACTIVE_HALF_LIFE)
-                    if heat <= PROACTIVE_THRESHOLD:
-                        self._proactive_opportunity = False
-                        self._proactive_idle_since = None
-                        self._start_round(proactive=True)
+                if timing.proactive_delay(elapsed) == 0:
+                    self._proactive_opportunity = False
+                    self._proactive_idle_since = None
+                    self._start_round(proactive=True)
             else:
                 self._proactive_idle_since = None
 
@@ -765,9 +728,9 @@ class ChatService:
                 if rt.cancelled or self._exiting:
                     break
                 if kind == "draft":
-                    await self._deliver_say(rt, payload)
+                    await self.delivery.deliver_say(rt, payload)
                 elif kind == "sing":
-                    await self._deliver_sing(rt, payload)
+                    await self.delivery.deliver_sing(rt, payload)
         except asyncio.CancelledError:
             if not rt.first_delivered:
                 rt.cancelled = True
@@ -777,205 +740,11 @@ class ChatService:
         finally:
             self._schedule_settlement(rt, cancelled=rt.cancelled and not rt.first_delivered)
 
-    async def _present_segment(
-        self,
-        rt: ActiveRound,
-        *,
-        kind: str,
-        content: str,
-        model_content: str,
-        tone: str,
-        expression: str,
-        expression_id: str,
-        notify_body: str,
-        meta: dict[str, Any] | None = None,
-    ) -> dict[str, Any] | None:
-        if rt.cancelled or self._exiting:
-            return None
-        rt.segment_index += 1
-        message_id = str(uuid.uuid4())
-        extra = {"meta_json": json.dumps(meta, ensure_ascii=False)} if meta is not None else {}
-        row = self.db.add_message(
-            id=message_id, role="assistant", kind=kind, content=content, model_content=model_content,
-            round_id=rt.round_id, segment_index=rt.segment_index, tone=tone, expression=expression,
-            status="displayed", created_at=now_iso(), **extra,
-        )
-        rt.first_delivered = True
-        await self._emit(
-            "present_segment", round_id=rt.round_id, message=self.message_view(row), expression_id=expression_id,
-        )
-        if self._tray:
-            await self._emit("tray_notify", title="洛天依", body=notify_body)
-        return row
-
-    def _sound_suppressed(self, rt: ActiveRound) -> bool:
-        return rt.sound_stopped or self._tray or self._exiting
-
-    async def _deliver_say(self, rt: ActiveRound, draft: ReplyDraft) -> None:
-        row = await self._present_segment(
-            rt,
-            kind="text",
-            content=draft.content,
-            model_content=draft.sound_content,
-            tone=draft.tone,
-            expression=draft.expression,
-            expression_id=self._expression_map.get(draft.expression, "normal"),
-            notify_body=draft.content[:80],
-        )
-        if row is None:
-            return
-        await self._maybe_speak(rt, row, draft.sound_content, draft.tone)
-
-    async def _deliver_sing(self, rt: ActiveRound, selection: SingingSelection) -> None:
-        content = f"♪《{selection.title}》· {selection.segment_name}"
-        meta = {"sing": {"song_id": selection.song_id, "title": selection.title, "segment_id": selection.segment_id, "segment_name": selection.segment_name, "audio_path": selection.audio_path, "duration_ms": selection.duration_ms}}
-        row = await self._present_segment(
-            rt,
-            kind="sing",
-            content=content,
-            model_content=content,
-            tone="happy",
-            expression="唱歌",
-            expression_id="sing",
-            notify_body=content,
-            meta=meta,
-        )
-        if row is None:
-            return
-        # 点唱不受关闭自动朗读影响，但驻留/停止时同样静音，也不记入最近演唱
-        if self._sound_suppressed(rt):
-            return
-        lines = [{"start_ms": line.start_ms, "end_ms": line.end_ms, "text": line.text} for line in selection.lines]
-        await self._play(
-            rt,
-            message_id=row["id"],
-            kind="sing",
-            audio_path=selection.audio_path,
-            duration_ms=selection.duration_ms,
-            lines=lines,
-            expression="唱歌",
-            error_text="演唱音频播放失败",
-            on_started=lambda: self.singing.record_played(selection),
-        )
-
-    async def _play(
-        self,
-        rt: ActiveRound,
-        *,
-        message_id: str,
-        kind: str,
-        audio_path: str,
-        duration_ms: int,
-        lines: list[dict[str, Any]],
-        expression: str | None,
-        error_text: str,
-        on_started: Callable[[], None] | None = None,
-    ) -> None:
-        play_id = str(uuid.uuid4())
-        rt.current_play_id = play_id
-        rt.play_future = asyncio.get_running_loop().create_future()
-        await self._emit(
-            "play", play_id=play_id, message_id=message_id, kind=kind, audio_path=audio_path,
-            duration_ms=duration_ms, lines=lines, expression=expression,
-        )
-        if on_started is not None:
-            on_started()
-        status = await self._wait_play(rt, play_id)
-        if status == "stopped":
-            rt.sound_stopped = True
-        elif status == "failed":
-            await self._emit("playback.error", message_id=message_id, error=error_text)
-
-    async def _maybe_speak(self, rt: ActiveRound, row: dict[str, Any], sound_text: str, tone: str) -> None:
-        allowed = not self._sound_suppressed(rt) and self.config.auto_read() and self.config.tts_consent()
-        if not allowed or not self.config.endpoint("tts").ready or self.tts_reference_loader is None:
-            return
-        sound = build_sound_content(sound_text)
-        if not sound.strip():
-            return
-        message_id = row["id"]
-        tts_cfg = self.config.model_cfg("tts")
-        out_format = str(tts_cfg.get("format") or "wav")
-        cache_path = self.tts_cache_dir / f"{message_id}.{out_format}"
-        try:
-            if cache_path.is_file() and cache_path.stat().st_size > 0:
-                audio_path = cache_path
-            else:
-                rt.synth_task = asyncio.create_task(self._synthesize_audio(sound, tone, cache_path, tts_cfg))
-                try:
-                    audio_path = await rt.synth_task
-                except asyncio.CancelledError:
-                    rt.synth_task = None
-                    if self._sound_suppressed(rt):
-                        return
-                    raise
-                finally:
-                    rt.synth_task = None
-        except Exception as exc:  # noqa: BLE001
-            if self._sound_suppressed(rt):
-                return
-            message = str(exc)[:160] if isinstance(exc, ModelError) else f"语音合成失败（{type(exc).__name__}）"
-            log.info("TTS 失败：%s", message)
-            await self._emit("tts.error", message_id=message_id, error=message)
-            return
-        await self._emit("message.updated", message=self.message_view(row))
-        if self._sound_suppressed(rt):
-            return
-        await self._play(
-            rt,
-            message_id=message_id,
-            kind="say",
-            audio_path=str(audio_path),
-            duration_ms=0,
-            lines=[],
-            expression=row.get("expression"),
-            error_text="语音播放失败",
-        )
-
-    async def _synthesize_audio(self, text: str, tone: str, cache_path: Path, tts_cfg: dict[str, Any]) -> Path:
-        if self.tts_reference_loader is None:
-            raise ModelError("缺少参考音频")
-        reference = await asyncio.to_thread(self.tts_reference_loader, tone)
-        audio_bytes, mime, _name = reference
-        if self._exiting:
-            raise asyncio.CancelledError
-        fmt = str(tts_cfg.get("format") or "wav")
-        blob = await self.client.synthesize_tts(
-            text, audio_bytes, mime, output_format=fmt,
-            sample_rate=int(tts_cfg.get("sample_rate") or 48000), channels=int(tts_cfg.get("channels") or 1),
-            rate=float(tts_cfg.get("rate") or 1.0),
-        )
-        if len(blob) < 44:
-            raise ModelError("TTS 音频无效")
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = cache_path.with_name(cache_path.name + ".tmp")
-        tmp.write_bytes(blob)
-        tmp.replace(cache_path)
-        return cache_path
-
-    async def _wait_play(self, rt: ActiveRound, play_id: str) -> str:
-        if rt.play_future is None:
-            return "completed"
-        try:
-            status = await asyncio.wait_for(asyncio.shield(rt.play_future), timeout=900.0)
-        except asyncio.TimeoutError:
-            status = "failed"
-        except asyncio.CancelledError:
-            raise
-        if rt.current_play_id == play_id:
-            rt.current_play_id = None
-            rt.play_future = None
-        return str(status)
-
     def _stop_sound(self, rt: ActiveRound) -> None:
-        rt.sound_stopped = True
         self._cancel_once(rt.synth_task)
-        play_id = rt.current_play_id
-        if rt.play_future is not None and not rt.play_future.done():
-            rt.play_future.set_result("stopped")
+        play_id = rt.stop_sound()
+        if play_id is not None:
             self._emit_nowait("play_stop", play_id=play_id)
-        rt.current_play_id = None
-        rt.play_future = None
 
     # ------------------------------------------------------------------ 收尾
     async def _finalize_round(self, rt: ActiveRound) -> None:
@@ -1103,9 +872,3 @@ class ChatService:
             task.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
         except RuntimeError:
             pass
-
-
-def math_log2(value: float) -> float:
-    import math
-
-    return math.log2(max(value, 1e-12))

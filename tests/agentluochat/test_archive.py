@@ -312,7 +312,7 @@ async def test_upstream_rejects_second_import_after_personal_data(paths, backend
 
 @pytest.mark.asyncio
 async def test_lite_backup_restore_roundtrip_and_bad_archive(paths, backend, tmp_path, monkeypatch) -> None:
-    import agentluo_lite.interaction.chat.service as chat_module
+    import agentluo_lite.interaction.chat.timing as chat_module
 
     monkeypatch.setattr(chat_module, "WAIT_AFTER_INPUT", 0.05)
     core = make_core(paths, backend)

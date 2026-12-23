@@ -10,8 +10,22 @@ from typing import Any, Callable
 from PySide6.QtCore import QDir, QPoint, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
-    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
 )
 
 from agentluo_lite.desktop.audio import AudioController
@@ -20,9 +34,16 @@ from agentluo_lite.desktop.engine import EngineThread
 from agentluo_lite.desktop.live2d import Live2DWidget
 from agentluo_lite.desktop.moments_dialog import MomentsDialog
 from agentluo_lite.desktop.settings_dialog import SettingsDialog
-from agentluo_lite.desktop.styles import INPUT_STYLE, PRIMARY_BUTTON_STYLE, TOOL_BUTTON_STYLE, VOLUME_STYLE, WINDOW_STYLE
+from agentluo_lite.desktop.styles import (
+    INPUT_STYLE,
+    PRIMARY_BUTTON_STYLE,
+    TOOL_BUTTON_STYLE,
+    VOLUME_STYLE,
+    WINDOW_STYLE,
+)
 from agentluo_lite.desktop.view_state import merge_history_snapshot, merge_older_messages, normalize_memory_state
 from agentluo_lite.desktop.widgets import ArchiveChooseDialog, HistoryList
+from agentluo_lite.interaction.speech import replay_action
 
 log = logging.getLogger(__name__)
 
@@ -893,11 +914,11 @@ class MainWindow(QMainWindow):
         self.history.set_playing(mid, True)
 
     def play_local_voice(self, path: str, media_id: str = "") -> None:
-        event = self.current_play_event or {}
-        if event.get("kind") in {"say", "sing"} and self.audio.current_play_id == event.get("play_id"):
+        action = replay_action(self.current_play_event, self.audio.current_play_id, self._replaying, media_id)
+        if action == "busy":
             self.set_status("正在播放天依的回复，请稍后再回放历史语音。")
             return
-        if media_id and self._replaying == media_id and self.audio.current_play_id.startswith("local-"):
+        if action == "stop":
             self.audio.stop()
             self._set_replaying("")
             return

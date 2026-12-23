@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-import agentluo_lite.interaction.chat.service as chat_module
+import agentluo_lite.interaction.chat.timing as chat_module
 from agentluo_lite.runtime.core import CoreError
 from agentluo_lite.infrastructure.platform.paths import InstallPaths
 from agentluo_lite.infrastructure.platform.secrets import SecretBindingError, SecretStore

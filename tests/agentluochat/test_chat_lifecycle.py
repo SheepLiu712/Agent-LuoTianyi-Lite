@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-import agentluo_lite.interaction.chat.service as chat_module
+import agentluo_lite.interaction.chat.timing as chat_module
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until, wav_bytes
 
 
