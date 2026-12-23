@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QPointF, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
@@ -75,6 +75,7 @@ class Live2DWidget(QOpenGLWidget):
     def __init__(self, resources_dir: Path, parent: Any = None) -> None:
         super().__init__(parent)
         self.resources = Path(resources_dir)
+        self.background = QPixmap(str(self.resources / "live2d/backgrounds/bg2.jpg"))
         self.model_path = str((self.resources / MODEL_REL).resolve())
         self.model: Any = None
         self.ready = False
@@ -107,6 +108,7 @@ class Live2DWidget(QOpenGLWidget):
             live2d.glInit()
             self.model = live2d.LAppModel()
             self.model.LoadModelJson(self.model_path)
+            self.model.SetScale(1.5)
             self.model.SetAutoBlinkEnable(True)
             self.model.SetAutoBreathEnable(True)
             try:
@@ -138,7 +140,7 @@ class Live2DWidget(QOpenGLWidget):
     def paintGL(self) -> None:  # noqa: N802
         if self._gl is not None and self.ready and self.model is not None:
             gl = self._gl
-            gl.glClearColor(0.976, 0.945, 0.960, 1.0)
+            gl.glClearColor(0.0, 0.0, 0.0, 1.0)
             gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
             try:
                 self.model.SetParameterValue("ParamMouthOpenY", float(max(0.0, min(1.0, self._mouth))), 1.0)
@@ -147,7 +149,15 @@ class Live2DWidget(QOpenGLWidget):
             except Exception:  # noqa: BLE001
                 pass
             self.model.Update()
-            self.model.Draw()
+            # Windows 下透明的 OpenGL 控件会遮住父窗口背景，在同一帧内先画房间再画模型。
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                size = self.background.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+                painter.drawPixmap((self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
+                                   size.width(), size.height(), self.background)
+                painter.beginNativePainting()
+                self.model.Draw()
+                painter.endNativePainting()
             return
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(249, 241, 245))

@@ -235,3 +235,20 @@ async def test_dynamic_reply_accepts_code_fenced_json_wrapper(paths, backend) ->
         assert len(comments) == 1 and "围栏里的回复" in comments[0]["content"]
     finally:
         await core.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_moment_pagination_keeps_posts_from_same_second(paths, backend, monkeypatch):
+    core = make_core(paths, backend)
+    try:
+        monkeypatch.setattr("agentluo_lite.moments.now_iso", lambda: "2026-12-21T10:00:00+00:00")
+        for text in ["早安", "午安", "晚安", "好梦"]:
+            await core.publish_post(text)
+        first = await core.moments_list(limit=2)
+        assert first["has_more"]
+        last = first["posts"][-1]
+        second = await core.moments_list(limit=2, before=(last["created_at"], last["id"]))
+        assert not second["has_more"]
+        assert {p["content"] for p in first["posts"] + second["posts"]} == {"早安", "午安", "晚安", "好梦"}
+    finally:
+        await core.shutdown()

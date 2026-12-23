@@ -295,7 +295,6 @@ def window_factory(qt_app, monkeypatch, tmp_path):
     for win in windows:
         win._quitting = True
         win._mouth_timer.stop()
-        win._speech_timer.stop()
         win.audio.shutdown()
         win.hide()
         win.deleteLater()
@@ -449,8 +448,10 @@ def test_load_older_uses_before_seq_and_merges_without_reset(window_factory, qt_
 
 def test_call_records_readonly_result_separate_and_fenced_pagination(window_factory, qt_app) -> None:
     window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    settings.tabs.setCurrentIndex(3)
     engine.calls.clear()
-    window.calls_btn.click()
+    settings.calls_btn.click()
     _pump(qt_app)
     dialog = window.call_records_dialog
     assert dialog is not None
@@ -664,6 +665,7 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     window._apply_boot(boot)
     _pump(qt_app)
     settings = _open_settings(window, qt_app)
+    settings.detail_mode.click()
     assert list(settings._model_rows) == list(PURPOSES)
     for purpose, row in settings._model_rows.items():
         spec = purpose_spec(purpose)
@@ -700,7 +702,7 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     assert chat["key"].text() == ""
 
     # 后三类只用已适配服务商，绝不提交任意 base_url；TTS 同时提交业务空间编号
-    settings.one_workspace.setText("llm-ws-01")
+    settings.tts_workspace.setText("llm-ws-01")
     for purpose in ("tts", "embedding", "rerank"):
         row = settings._model_rows[purpose]
         row["model"].setText(f"m-{purpose}")
@@ -737,12 +739,13 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     _pump(qt_app)
 
     # 一键配置同样清理密钥输入
+    settings.one_mode.click()
     settings.one_key.setText("sk-one")
     monkeypatch.setattr(settings_module.QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     settings._save_one_key()
     _pump(qt_app)
     one_call = engine.take("save_one_key")
-    assert one_call["args"] == ("sk-one", "llm-ws-01")
+    assert one_call["args"] == ("sk-one", "ws-demo")
     engine.respond(one_call, value=None)
     _pump(qt_app)
     assert settings.one_key.text() == ""
@@ -1182,7 +1185,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     pending_moments = engine.pending("moments_list")
     assert len(pending_moments) >= 2
     moments_req = pending_moments[-1]
-    window.calls_btn.click()
+    settings.calls_btn.click()
     _pump(qt_app)
     call_dialog = window.call_records_dialog
     assert call_dialog is not None
@@ -1215,7 +1218,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     )
     _pump(qt_app)
     assert engine.calls == []
-    assert "9" not in window.moments_btn.text()
+    assert "9" not in window.moments_btn.accessibleName()
     assert moments._posts == []
     assert call_dialog.cards == []
 
@@ -1253,7 +1256,7 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     memory_dialog._delete()
     _pump(qt_app)
     assert not any(call["method"] == "delete_memory" for call in engine.calls)
-    window.calls_btn.click()
+    settings.calls_btn.click()
     window.open_moments()
     _pump(qt_app)
     assert not any(call["method"] in {"call_records", "moments_list", "mark_read"} for call in engine.calls)
@@ -1382,7 +1385,7 @@ def test_hidden_tray_profile_switch_mutes_new_core_and_foreground_resets(window_
 
 def test_call_records_plain_text_and_bounded_strings(window_factory, qt_app) -> None:
     window, engine = window_factory(show=True)
-    window.calls_btn.click()
+    _open_settings(window, qt_app).calls_btn.click()
     _pump(qt_app)
     dialog = window.call_records_dialog
     assert dialog is not None
@@ -1633,7 +1636,7 @@ def test_reply_replay_button_and_priority(window_factory, tmp_path):
     window, _ = window_factory(make_boot([message]), show=True)
 
     def buttons():
-        return [b for b in window.history.findChildren(QPushButton) if "回放语音" in b.text()]
+        return [b for b in window.history.findChildren(QPushButton) if b.accessibleName() in ("回放语音", "停止回放") and not b.isHidden()]
 
     assert not buttons()
     window._on_event({"type": "message.updated", "message": {**message, "replay_path": str(path)}})
@@ -1677,3 +1680,141 @@ def test_voice_verification_requires_explicit_upload_permission(window_factory, 
     settings.tts_consent.setChecked(True)
     settings._verify_model("tts")
     assert engine.take("verify_model")["args"] == ("tts",)
+
+
+def test_toolbar_preserves_draft_and_controls_volume_and_settings(window_factory, qt_app):
+    window, engine = window_factory(show=True)
+    assert not window.send_btn.isEnabled()
+    window.input.setPlainText("  ")
+    assert not window.send_btn.isEnabled()
+    window.input.setPlainText("这条消息还没发")
+    assert window.send_btn.isEnabled()
+    window.volume_btn.click()
+    window.volume_slider.setSliderDown(True)
+    window.volume_slider.setValue(42)
+    assert window.audio.volume == 0.42
+    assert not engine.pending("set_volume")
+    window.volume_slider.setSliderDown(False)
+    assert engine.take("set_volume")["args"] == (0.42,)
+    window.volume_popup.hide()
+    window.settings_btn.click()
+    _pump(qt_app)
+    assert window.settings_dialog.isVisible()
+    assert qt_app.activePopupWidget() is None
+    window.settings_dialog.tabs.setCurrentIndex(1)
+    _pump(qt_app)
+    assert window.settings_dialog.pref_relationship.isVisible()
+    window.settings_dialog.close()
+    window.send_btn.click()
+    assert engine.take("send_text")["args"] == ("这条消息还没发",)
+    assert not window.send_btn.isEnabled()
+
+
+def test_moment_editor_keeps_multiline_draft_until_published(window_factory, qt_app):
+    from PySide6.QtWidgets import QPushButton
+
+    window, engine = window_factory(show=True)
+    window.moments_btn.click()
+    _pump(qt_app)
+    moments = window.moments_dialog
+    compose = next(b for b in moments.findChildren(QPushButton) if b.text() == "发布动态")
+    compose.click()
+    assert moments.editor.isVisible()
+    moments.new_post.setPlainText("今天练了琴\n明天再继续")
+    moments.editor.reject()
+    compose.click()
+    moments.publish_btn.click()
+    post = engine.take("publish_post")
+    assert post["args"] == ("今天练了琴\n明天再继续",)
+    assert not moments.publish_btn.isEnabled()
+    engine.respond(post, value={"id": "new-post"})
+    _pump(qt_app)
+    assert not moments.editor.isVisible()
+    assert not moments.new_post.toPlainText()
+
+
+def test_comment_drafts_follow_post_and_diary_is_read_only(window_factory, qt_app):
+    from PySide6.QtTest import QTest
+
+    window, engine = window_factory(show=True)
+    window.moments_btn.click()
+    _pump(qt_app)
+    dialog = window.moments_dialog
+    posts = [
+        dict(id=key, content=key, source_type=kind, author_type="agent", status="published", allow_comment=True)
+        for key, kind in [("晚霞", "citywalk"), ("练琴", "song_learned"), ("日记", "diary")]
+    ]
+    engine.respond(engine.take("moments_list", -1), value={"posts": posts})
+    _pump(qt_app)
+
+    def select(row):
+        dialog.post_list.setCurrentRow(row)
+        request = engine.take("moment_detail")
+        assert request["args"] == (posts[row]["id"],)
+        engine.respond(request, value=posts[row])
+        _pump(qt_app)
+
+    select(0)
+    dialog.comment_input.setPlainText("好漂亮")
+    select(1)
+    assert not dialog.comment_input.toPlainText()
+    dialog.comment_input.setPlainText("好听")
+    select(2)
+    assert not dialog.comment_btn.isEnabled()
+    assert not dialog.comment_input.isEnabled()
+    select(0)
+    assert dialog.comment_input.toPlainText() == "好漂亮"
+    dialog.comment_input.moveCursor(dialog.comment_input.textCursor().MoveOperation.End)
+    QTest.keyClick(dialog.comment_input, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    dialog.comment_input.insertPlainText("在哪儿拍的？")
+    assert not engine.pending("comment")
+    QTest.keyClick(dialog.comment_input, Qt.Key.Key_Return)
+    sent = engine.take("comment")
+    assert sent["args"] == ("晚霞", "好漂亮\n在哪儿拍的？")
+    select(1)
+    engine.respond(sent, value={"id": "reply"})
+    _pump(qt_app)
+    assert dialog.comment_input.toPlainText() == "好听"
+
+
+def test_settings_modes_help_and_separate_cache_tab(window_factory, qt_app):
+    from PySide6.QtWidgets import QPushButton, QToolButton
+
+    window, engine = window_factory(show=True)
+    window.settings_btn.click()
+    _pump(qt_app)
+    dialog = window.settings_dialog
+    engine.calls.clear()
+    assert dialog.one_mode.isChecked() and dialog.one_key.isVisible()
+    assert not dialog.tts_workspace.isVisible()
+    dialog.one_workspace.setText("ws-draft")
+    dialog.detail_mode.click()
+    _pump(qt_app)
+    assert not dialog.one_key.isVisible() and not dialog.one_workspace.isVisible()
+    assert all(row["key"].isVisible() for row in dialog._model_rows.values())
+    assert dialog.tts_workspace.isVisible() and dialog.tts_consent.isVisible()
+    dialog.tts_workspace.setText("ws-manual")
+    dialog.one_mode.click()
+    _pump(qt_app)
+    assert dialog.one_workspace.text() == "ws-draft"
+    assert dialog.one_key.isVisible() and not dialog.tts_workspace.isVisible()
+    assert dialog.auto_read.isVisible() and dialog.volume.isVisible()
+    assert not engine.calls
+    tabs = dialog.tabs
+    assert [tabs.tabText(i) for i in (4, 5)] == ["程序运行", "使用说明"]
+    tabs.setCurrentIndex(4)
+    assert dialog.cache_label.isVisible()
+    tabs.setCurrentIndex(5)
+    assert not dialog.cache_label.isVisible()
+    button = next(b for b in tabs.currentWidget().findChildren(QToolButton) if b.accessibleName() == "首次使用的说明")
+    assert not button.icon().isNull()
+    button.click()
+    _pump(qt_app)
+    popup = qt_app.activeModalWidget()
+    assert isinstance(popup, QDialog) and not isinstance(popup, QMessageBox)
+    assert "空白档案" in popup.findChild(QLabel).text()
+    buttons = popup.findChildren(QPushButton)
+    assert [b.text() for b in buttons] == ["确定"]
+    buttons[0].click()
+    _pump(qt_app)
+    assert qt_app.activeModalWidget() is None
