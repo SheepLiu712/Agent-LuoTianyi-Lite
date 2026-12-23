@@ -15,9 +15,9 @@ import javax.crypto.spec.GCMParameterSpec
 // 由进程持有，不保留 Activity，也不向 JS 暴露解密接口。
 class Device(private val context: Context) {
     private val player = Playback(context, Engine::signal)
-    @Synchronized fun play(id: String, kind: String, path: String, volume: Double): Boolean {
+    @Synchronized fun play(id: String, kind: String, path: String): Boolean {
         if (generation() < 0) return false
-        return player.start(id, kind, path, volume)
+        return player.start(id, kind, path)
     }
     fun write(id: String, bytes: ByteArray) = player.write(id, bytes)
     fun stop(id: String) = player.stop(id)

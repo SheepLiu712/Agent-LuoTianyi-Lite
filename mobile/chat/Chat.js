@@ -55,7 +55,7 @@ export default function Chat({
           maintainVisibleContentPosition={scroll.maintainVisibleContentPosition}
           ListHeaderComponent={scroll.layoutKey !== null
             ? <View key={scroll.layoutKey} collapsable={false} onLayout={scroll.onBottomLayout}/> : null}
-          renderItem={({item}) => <Message item={item} theme={theme} avatar={snapshot.avatar?.uri}
+          renderItem={({item}) => <Message item={item} theme={theme}
             playing={item.id === playing} onPlay={onPlay} preview={setOriginal}/>}
           onEndReached={scroll.onEndReached} onEndReachedThreshold={0.1}
           onScroll={scroll.onScroll} scrollEventThrottle={16}

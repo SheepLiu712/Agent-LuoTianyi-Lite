@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.sqrt
 
 // 每个播放编号独占一条有界队列。空包是输入结束标记，队列暂空只表示等待。
-internal class PlaybackRequest(val id: String, val kind: String, val path: String, val volume: Double) {
+internal class PlaybackRequest(val id: String, val kind: String, val path: String) {
     private val chunks = ArrayBlockingQueue<ByteArray>(10)
     @Volatile var stopped = false
         private set
@@ -63,15 +63,15 @@ class Playback(
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "LitePlayback") }
     @Volatile private var current: PlaybackRequest? = null
 
-    fun start(id: String, kind: String, path: String, volume: Double): Boolean {
-        require(id.isNotEmpty() && volume.isFinite())
+    fun start(id: String, kind: String, path: String): Boolean {
+        require(id.isNotEmpty())
         synchronized(this) {
             check(!worker.isShutdown)
             val old = current
             if (old?.id == id) return !old.stopped
             if (old == null || old.accepts(kind)) {
                 old?.cancel()
-                val next = PlaybackRequest(id, kind, path, volume.coerceIn(0.0, 1.0))
+                val next = PlaybackRequest(id, kind, path)
                 current = next
                 worker.execute { play(next) }
                 return true
@@ -169,7 +169,6 @@ private class TrackOutput(
             .setTransferMode(AudioTrack.MODE_STREAM).build()
         track = device
         check(device.state == AudioTrack.STATE_INITIALIZED)
-        check(device.setVolume(item.volume.toFloat()) == AudioTrack.SUCCESS)
         if (Build.VERSION.SDK_INT >= 31) device.setStartThresholdInFrames(minOf(rate / 25, device.bufferSizeInFrames))
         device.play()
     }

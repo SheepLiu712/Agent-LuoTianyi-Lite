@@ -98,7 +98,8 @@ def _validate_envelope(members: dict[str, bytes]) -> dict[str, Any]:
     warnings = manifest.get("warnings")
     if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
         raise ArchiveError("manifest warnings 非法")
-    data = _read_json(members["data.json"])
+    # 文件清单与摘要已核对。后续只需要解析结果及媒体，避免原始大文件常驻内存。
+    data = _read_json(members.pop("data.json"))
     if not isinstance(data, dict):
         raise ArchiveError("data.json 格式非法")
     if data.get("format") != UPSTREAM_FORMAT or type(data.get("version")) is not int or data.get("version") != UPSTREAM_VERSION:
@@ -167,7 +168,7 @@ def _inspect_media(rows: list[dict[str, Any]], members: dict[str, bytes], warnin
             raise ArchiveError("归档缺少声明的媒体文件")
         if _sha256(members[media_path]) != sha:
             raise ArchiveError("媒体文件校验失败")
-    if set(members) != {"manifest.json", "data.json", *media_paths}:
+    if set(members) != {"manifest.json", *media_paths}:
         raise ArchiveError("归档包含未引用或缺失的文件")
     return {"media_ids": media_ids, "media_paths": media_paths, "missing": missing}
 
@@ -226,8 +227,11 @@ def _inspect_contexts(rows: list[dict[str, Any]]) -> None:
         _time(row.get("updated_at"), "context.updated_at")
 
 
-def _inspect_rounds(rows: list[dict[str, Any]], owner: str, conversations: dict[str, str]) -> set[str]:
+def _inspect_rounds(
+    rows: list[dict[str, Any]], owner: str, conversations: dict[str, str],
+) -> int:
     round_ids: set[str] = set()
+    missing: dict[str, str] = {}
     for row in rows:
         _fields(row, _ROUND_FIELDS, "chat_rounds")
         rid = _text(row.get("round_id"), "chat_rounds.round_id")
@@ -241,14 +245,30 @@ def _inspect_rounds(rows: list[dict[str, Any]], owner: str, conversations: dict[
             _text(row.get(key), f"chat_rounds.{key}")
         _time(row.get("occurred_at"), "chat_rounds.occurred_at")
         materials = _parse_materials(row.get("materials_json"), "chat_rounds.materials_json")
+        seen: set[str] = set()
         for item in materials:
-            if not isinstance(item, dict) or not isinstance(item.get("message_id"), str) or not item["message_id"]:
+            if not isinstance(item, dict):
                 raise ArchiveError("chat_rounds.materials_json 非法")
-            if item["message_id"] not in conversations:
-                raise ArchiveError("chat_rounds.materials_json 引用了不存在的消息")
-            if conversations[item["message_id"]] != character_id:
-                raise ArchiveError("chat_rounds.materials_json 引用了其他角色的消息")
-    return round_ids
+            mid = _text(item.get("message_id"), "轮次消息编号")
+            if mid in seen:
+                raise ArchiveError("同一轮次中的消息编号重复")
+            seen.add(mid)
+            if mid in conversations:
+                if conversations[mid] != character_id:
+                    raise ArchiveError("chat_rounds.materials_json 引用了其他角色的消息")
+                continue
+
+            # 双端单独清除聊天历史后仍保留轮次快照。只校验来源，不用快照补写聊天或记忆。
+            speaker = item.get("speaker")
+            if speaker not in ("user", "character") or item.get("speaker_id") != (
+                owner if speaker == "user" else character_id
+            ):
+                raise ArchiveError("轮次缺少原消息且无法核对发言人")
+            _text(item.get("text"), "轮次消息正文", allow_empty=True)
+            _time(item.get("occurred_at"), "轮次消息时间")
+            if missing.setdefault(mid, character_id) != character_id:
+                raise ArchiveError("不同角色的轮次引用了同一条缺失消息")
+    return len(missing)
 
 
 def _validate_call_metadata(meta: dict[str, Any], content: Any) -> None:
@@ -561,15 +581,18 @@ def _inspect_memories(
 
 def inspect_upstream_v2(path: Path) -> dict[str, Any]:
     """只读解析并校验原项目完整 v2 个人归档（仅 scope=all）。"""
-    members, _kind = _read_members(path)
+    members, _kind = _read_members(path, upstream=True)
     envelope = _validate_envelope(members)
     data = envelope["data"]
     rows = envelope["rows"]
-    warnings = envelope["warnings"]
+    warnings = list(envelope["warnings"])
     media = _inspect_media(rows["media"], members, warnings)
     conversations = _inspect_conversations(rows["conversations"], envelope["owner"], media["media_ids"])
     _inspect_contexts(rows["contexts"])
-    _inspect_rounds(rows["chat_rounds"], envelope["owner"], conversations)
+    missing = _inspect_rounds(rows["chat_rounds"], envelope["owner"], conversations)
+    if missing:
+        warnings.insert(0, f"备份中有 {missing} 条消息仅保留在轮次记录中，不会恢复为聊天消息。"
+                        "备份中单独保存的记忆仍会导入。")
     call_ids = _inspect_calls(rows["call_sessions"], envelope["owner"])
     _inspect_maintenance(rows, envelope["owner"], call_ids)
     posts, comment_ids = _inspect_dynamics(rows["dynamic_posts"], rows["dynamic_comments"], envelope["owner"], media["media_ids"])

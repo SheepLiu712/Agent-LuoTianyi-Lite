@@ -5,7 +5,7 @@ import java.util.concurrent.TimeUnit
 
 /** 可直接在 JVM 运行的优先级、队列背压和打断验收，不需要麦克风或音频设备。 */
 fun main() {
-    fun request(kind: String) = PlaybackRequest("play-$kind", kind, "", 1.0)
+    fun request(kind: String) = PlaybackRequest("play-$kind", kind, "")
     for (kind in listOf("say", "sing")) {
         val formal = request(kind)
         check(!formal.accepts("replay"))

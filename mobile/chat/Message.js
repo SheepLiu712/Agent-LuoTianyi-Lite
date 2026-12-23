@@ -28,7 +28,7 @@ function Thumbnail({media, preview, theme}) {
   );
 }
 
-export default function Message({item, theme, avatar, playing, onPlay, preview}) {
+export default function Message({item, theme, playing, onPlay, preview}) {
   if (item.role === 'system' || item.kind === 'call') {
     return <Text style={[s.system,{color:theme.inputText}]}>{item.content || '通话记录'}</Text>;
   }
@@ -38,12 +38,8 @@ export default function Message({item, theme, avatar, playing, onPlay, preview})
   const label = badges(item);
   const content = item.kind === 'image' ? '' : item.content || (voice ? '语音' : '');
   const audio = playing || item.replay;
-  const photo = user
-    ? avatar ? {uri:avatar} : require('./assets/user_icon.png')
-    : require('./assets/tianyi_icon.png');
   return (
     <View style={[s.row, user && s.user]}>
-      <Image source={photo} style={s.avatar}/>
       <View style={[s.bubble, user ? s.userBubble : s.botBubble,
         {backgroundColor:user ? theme.userBubble : theme.botBubble}]}>
         {image && <Thumbnail media={item.media} preview={preview} theme={theme}/>}
@@ -63,7 +59,6 @@ export default function Message({item, theme, avatar, playing, onPlay, preview})
 const s = StyleSheet.create({
   row:{flexDirection:'row',alignItems:'center',paddingHorizontal:6,paddingVertical:5,gap:4},
   user:{flexDirection:'row-reverse'},
-  avatar:{width:32,height:32,borderRadius:16,alignSelf:'flex-end'},
   bubble:{maxWidth:'74%',flexShrink:1,paddingHorizontal:15,paddingVertical:10,borderRadius:10,gap:5},
   userBubble:{borderBottomRightRadius:2},
   botBubble:{borderBottomLeftRadius:2},

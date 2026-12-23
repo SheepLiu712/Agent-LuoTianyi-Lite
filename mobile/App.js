@@ -2,7 +2,8 @@ import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {ActivityIndicator, AppState, BackHandler, Image, Keyboard, KeyboardAvoidingView, Modal, PanResponder,
   Pressable, ScrollView, StatusBar, StyleSheet, Text, View, useWindowDimensions} from 'react-native';
 import {SafeAreaView,SafeAreaProvider} from 'react-native-safe-area-context';
-import {Ionicons} from '@expo/vector-icons';
+import {MenuImageButton} from './MenuImageButton';
+import {light,night} from './settings/controls';
 import {attach,invoke,native,subscribe} from './runtime';
 import Transfer from './Transfer';
 import Chat from './chat/Chat';
@@ -17,7 +18,7 @@ function merge(current,updates){
 }
 
 function Shell(){
-  const {width,height,fontScale}=useWindowDimensions();
+  const {width,height}=useWindowDimensions();
   const web=useRef(null);
   const [page,setPage]=useState('home');
   const [initial,setInitial]=useState(null);
@@ -45,7 +46,8 @@ function Shell(){
   const invalidateSpeech=rows=>rows.map(row=>row.replay && !row.media?.mime_type?.startsWith('audio/')
     ? {...row,replay:false} : row);
   const snapshot=data?.snapshot;
-  const bg=dark?'#151c24':'#f2f8fc',fg=dark?'#eaf2ff':'#193551',card=dark?'#212e40':'white';
+  const bg=dark?'#151c24':'#f2f8fc',fg=dark?'#eaf2ff':'#193551';
+  const menuTheme={...(dark?night:light),name:dark?'dark':'light',accent:'#66CCFF'};
   const refresh=useCallback(()=>attach(),[]);
   const close=()=>setPage('home');
   const navigate=target=>{Keyboard.dismiss();show(false);setPage(target);};
@@ -139,17 +141,17 @@ function Shell(){
           replay={item=>invoke('replay',{message_id:item.id})} stop={()=>invoke('stop_playback',{play_id:playId})}/>
         <Modal transparent visible={drawer} onRequestClose={()=>show(false)} animationType="fade">
           <Pressable style={[StyleSheet.absoluteFill,{backgroundColor:'#0005'}]} onPress={()=>show(false)}/>
-          <SafeAreaView {...swipe.panHandlers} style={{height:'100%',width:Math.min(width*0.84,Math.max(width*0.38,154*fontScale)),backgroundColor:bg}}>
-            <ScrollView contentContainerStyle={{paddingHorizontal:12,paddingTop:20,gap:12}}>
+          <SafeAreaView {...swipe.panHandlers} style={{height:'100%',width:Math.round(width*0.38),backgroundColor:menuTheme.surface,
+              borderRightWidth:1,borderRightColor:menuTheme.border}}>
+            <ScrollView contentContainerStyle={{paddingHorizontal:12,paddingTop:18}}>
               <Pressable style={{alignItems:'center',gap:10,paddingBottom:18}} onPress={()=>navigate('settings')}>
                 <Image style={{width:66,height:66,borderRadius:33}} source={snapshot.avatar.uri?{uri:snapshot.avatar.uri}:require('./chat/assets/user_icon.png')}/>
-                <Text style={{color:fg,fontWeight:'600',fontSize:17}}>{snapshot.preferences.address||'本机档案'}</Text>
+                <Text style={{color:menuTheme.text,fontWeight:'600',fontSize:17}}>{snapshot.preferences.address||'本机档案'}</Text>
               </Pressable>
-              {[['social','动态','chatbubbles-outline'],['settings','设置','settings-outline']].map(([target,label,icon])=>
-                <Pressable key={target} onPress={()=>navigate(target)} style={[s.row,{backgroundColor:card}]}>
-                  <Ionicons name={icon} size={22} color={fg}/><Text style={{color:fg,fontSize:17}}>{label}</Text>
-                  {target==='social' && snapshot.moments_unread>0 && <Text style={{color:'#e4556d'}}>{snapshot.moments_unread}</Text>}
-                </Pressable>)}
+              <View style={{height:1,marginBottom:16,backgroundColor:menuTheme.border}}/>
+              <MenuImageButton kind="dynamics" label="动态" theme={menuTheme} badge={snapshot.moments_unread}
+                onPress={()=>navigate('social')}/>
+              <MenuImageButton kind="settings" label="设置" theme={menuTheme} onPress={()=>navigate('settings')}/>
             </ScrollView>
           </SafeAreaView>
         </Modal>
@@ -172,5 +174,4 @@ function Shell(){
 export default function App(){return <SafeAreaProvider><Shell/></SafeAreaProvider>;}
 const s=StyleSheet.create({fill:{flex:1},welcome:{flex:1,alignItems:'center',justifyContent:'center',gap:21},
   main:{backgroundColor:'#1475a4',borderRadius:18,paddingHorizontal:48,paddingVertical:15},
-  row:{flexDirection:'row',alignItems:'center',gap:10,borderRadius:14,padding:14},
   notice:{position:'absolute',left:20,right:20,top:12,borderRadius:14,padding:16,backgroundColor:'#263848f0'}});

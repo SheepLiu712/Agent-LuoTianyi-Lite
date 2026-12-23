@@ -14,7 +14,30 @@ def _payload() -> tuple[dict, dict[str, bytes]]:
     return copy.deepcopy(payload), files
 
 
-def test_round_materials_must_reference_real_conversation(tmp_path) -> None:
+@pytest.mark.parametrize("change", [
+    {"speaker_id": "foreign-user"},
+    {"speaker": "character", "speaker_id": "foreign-character"},
+    {"occurred_at": "not-a-date"},
+    {"text": None},
+])
+def test_missing_message_does_not_bypass_material_validation(tmp_path, change) -> None:
+    payload, files = _payload()
+    material = dict(message_id="missing", speaker="user", speaker_id=payload["source_user_id"],
+                    occurred_at=payload["exported_at"], text="已删除的原文")
+    material.update(change)
+    payload["chat_rounds"][0]["materials_json"] = json.dumps([material])
+    with pytest.raises(ArchiveError):
+        inspect_upstream_v2(package_v2(tmp_path / "invalid-material.zip", payload, files))
+
+
+def test_round_cannot_link_existing_message_from_another_character(tmp_path) -> None:
+    payload, files = _payload()
+    payload["conversations"][0]["character_id"] = "another-character"
+    with pytest.raises(ArchiveError, match="其他角色"):
+        inspect_upstream_v2(package_v2(tmp_path / "other-character.zip", payload, files))
+
+
+def test_missing_message_without_round_snapshot_is_rejected(tmp_path) -> None:
     payload, files = _payload()
     payload["chat_rounds"][0]["materials_json"] = json.dumps([{"message_id": "missing-conv"}])
     with pytest.raises(ArchiveError):

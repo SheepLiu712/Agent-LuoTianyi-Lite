@@ -28,7 +28,7 @@ class MobileAudio:
         version = self.core.profile.version
         self.plays[play_id] = dict(event, version=version)
         try:
-            accepted = self.device.play(play_id, event["kind"], event["audio_path"], self.core.config.volume())
+            accepted = self.device.play(play_id, event["kind"], event["audio_path"])
         except Exception as exc:
             log.error("启动播放失败 %s", type(exc).__name__)
             await self.signal(play_id, "failed", 0, 0)

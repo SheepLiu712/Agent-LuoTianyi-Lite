@@ -21,7 +21,7 @@ from agentluo_lite.runtime.core import Core
 
 log = logging.getLogger(__name__)
 CONFIGURE = {"save_one_key", "save_manual_model"}
-PRIVATE = {"set_window_state", "playback_ended", "media_view", "bootstrap"}
+PRIVATE = {"set_volume", "set_window_state", "playback_ended", "media_view", "bootstrap"}
 FILE_COMMANDS = {"preview_archive", "send_image", "set_avatar", "backup"}
 EVENTS = {"present_segment", "message.accepted", "message.updated", "round_finished", "chat.state",
           "chat.error", "tts.error", "playback.error", "settings.updated", "models.updated",

@@ -9,7 +9,7 @@ import Models from './Models';
 import Memory from './Memory';
 
 const titles = {
-  models:'模型与朗读', display:'显示与声音', preferences:'偏好设置', memory:'长期记忆',
+  models:'模型与朗读', display:'显示', preferences:'偏好设置', memory:'长期记忆',
   cache:'运行与缓存', transfer:'聊天和记忆迁移', help:'使用说明',
 };
 
@@ -45,8 +45,6 @@ function Overview({open}) {
 
 function Display() {
   const {snapshot, dark, onDark, pickAvatar, run, dialog} = useSettings();
-  const percent = Math.round(snapshot.settings.volume*100);
-  const change = delta => run(()=>invoke('set_volume',{volume:Math.min(100,Math.max(0,percent+delta))/100}));
   return <>
     <Identity/>
     <View style={styles.wrap}>
@@ -57,13 +55,6 @@ function Display() {
     </View>
     <Section title="颜色模式">
       <Choices value={dark} onChange={onDark} choices={[[false,'浅色'],[true,'深色']]}/>
-    </Section>
-    <Section title="播放音量" help="这里调节本应用的播放音量，不会改变系统媒体音量。">
-      <View style={[styles.wrap,{justifyContent:'space-between'}]}>
-        <Button label="− 10%" disabled={percent===0} onPress={()=>change(-10)}/>
-        <Caption>{percent}%</Caption>
-        <Button label="+ 10%" disabled={percent===100} onPress={()=>change(10)}/>
-      </View>
     </Section>
   </>;
 }

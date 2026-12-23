@@ -53,6 +53,39 @@ def _png(color):
 
 
 @pytest.mark.asyncio
+async def test_import_after_history_deletion_keeps_independent_memory_only(tmp_path, resources_template, backend):
+    data, files = make_v2_payload()
+    source = data["chat_rounds"][0]
+    source["kind"] = "chat_round"
+    source["materials_json"] = json.dumps([
+        dict(message_id="deleted-user", speaker="user", speaker_id=data["source_user_id"],
+             occurred_at=source["occurred_at"], text="已删除的用户消息"),
+        dict(message_id="deleted-reply", speaker="character", speaker_id=source["character_id"],
+             occurred_at=source["occurred_at"], text="已删除的角色消息"),
+    ])
+    data["conversations"] = data["conversations"][:1]
+    data["call_sessions"] = []
+    data["call_maintenance"] = []
+    package = package_v2(tmp_path / "cleared.zip", data, files)
+    session = _phone(tmp_path, resources_template, backend)
+    try:
+        preview = await _call(session, "preview_archive", kind="upstream", file=_pick(session, package))
+        assert preview["counts"]["conversations"] == 1
+        assert "2 条消息" in preview["warnings"][0]
+        assert "已删除的" not in str(preview)
+        assert preview["warnings"][1:] == data["warnings"]
+        await _call(session, "commit_archive", preview_id=preview["preview_id"], confirm_replace=True)
+        snapshot = (await session.attach())["snapshot"]
+        assert [row["content"] for row in snapshot["history"]["messages"]] == ["旧消息一"]
+        items = session.core.memory.list_items()
+        assert any("薄荷味" in row["content"] for row in items)
+        assert all("已删除的" not in row["content"] for row in items)
+        assert not backend.requests
+    finally:
+        await session.core.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_mobile_v2_preview_cancel_reselect_and_commit(tmp_path, resources_template, backend):
     session = _phone(tmp_path, resources_template, backend)
     data, files = make_v2_payload()

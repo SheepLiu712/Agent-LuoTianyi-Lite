@@ -239,6 +239,24 @@ async def test_upstream_preview_import_and_no_models_called(paths, backend, tmp_
         await core.shutdown()
 
 
+@pytest.mark.parametrize("as_dir", [False, True])
+def test_large_upstream_data_limit_only_applies_to_root_json(tmp_path, monkeypatch, as_dir):
+    from agentluo_lite.infrastructure.storage import archive_support
+
+    payload, files = make_v2_payload()
+    size = len(_json_bytes(payload))
+    monkeypatch.setattr(archive_support, "MAX_ENTRY_BYTES", 1024)
+    monkeypatch.setattr(archive_support, "MAX_DATA_JSON_BYTES", size)
+    path = package_v2(tmp_path / "large.zip", payload, files, as_dir=as_dir)
+    assert inspect_upstream_v2(path)["counts"]["dynamic_posts"] == 1
+    extra = {**files, "media/data.json": b"x" * 1025}
+    with pytest.raises(ArchiveError, match="64 MiB"):
+        inspect_upstream_v2(package_v2(tmp_path / "extra.zip", payload, extra, as_dir=as_dir))
+    monkeypatch.setattr(archive_support, "MAX_DATA_JSON_BYTES", size - 1)
+    with pytest.raises(ArchiveError, match="256 MiB"):
+        inspect_upstream_v2(path)
+
+
 def test_upstream_validation_rejects_bad_archives(tmp_path) -> None:
     payload, files = make_v2_payload()
     good_zip = package_v2(tmp_path / "good.zip", payload, files)
