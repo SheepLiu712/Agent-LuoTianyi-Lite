@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import ipaddress
 import json
 import logging
@@ -13,6 +14,7 @@ from typing import Any
 
 import httpx
 import numpy as np
+from PIL import Image
 
 from .settings import PURPOSES, Endpoint, ModelConfigService
 from .redaction import redact
@@ -526,6 +528,10 @@ class ModelClient:
         url = str(audio.get("url") or "").strip()
         raw_b64 = str(audio.get("data") or "").strip()
         if url:
+            # 百炼北京区返回带签名的 HTTP 地址。仅升级已知结果域名，保留原始签名串。
+            parsed = urlparse(url)
+            if parsed.scheme == "http" and parsed.netloc == "dashscope-result-bj.oss-cn-beijing.aliyuncs.com":
+                url = "https:" + url[len("http:"):]
             content = await self._download_audio(url)
             content_type = "audio/*"
         elif raw_b64:
@@ -569,10 +575,10 @@ class ModelClient:
                 results = await self.rerank("连接验证", ["连接验证", "无关文本"], top_n=2, timeout=30, endpoint=ep)
                 return True, f"重排正常（返回 {len(results)} 条）"
             if purpose == "image":
-                tiny_png = (
-                    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-                )
-                await self.describe_image("请只回复：图片可用", tiny_png, timeout=30, endpoint=ep)
+                with io.BytesIO() as buf:
+                    Image.new("RGB", (128, 128), "blue").save(buf, format="PNG")
+                    probe = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+                await self.describe_image("请只回复：图片可用", probe, timeout=30, endpoint=ep)
                 return True, "图片理解连接正常"
             if purpose == "tts":
                 audio, mime, _name = self.reference_loader("normal")

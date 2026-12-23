@@ -95,6 +95,7 @@ class FakeAudio(QObject):
         super().__init__(parent)
         self.volume = 0.8
         self.is_playing = False
+        self.current_play_id = ""
         self.actions: list[tuple[str, Any]] = []
 
     def set_volume(self, volume: float) -> None:
@@ -103,6 +104,7 @@ class FakeAudio(QObject):
 
     def play_event(self, event: dict[str, Any]) -> None:
         self.is_playing = True
+        self.current_play_id = event["play_id"]
         self.actions.append(("play_event", dict(event)))
 
     def play_local(self, path: str, *, title: str = "") -> str:
@@ -111,6 +113,7 @@ class FakeAudio(QObject):
 
     def stop(self, play_id: str | None = None) -> None:
         self.is_playing = False
+        self.current_play_id = ""
         self.actions.append(("stop", play_id))
 
     def shutdown(self) -> None:
@@ -264,7 +267,9 @@ def window_factory(qt_app, monkeypatch, tmp_path):
     monkeypatch.setattr(main_window_module, "AudioController", FakeAudio)
     windows: list[MainWindow] = []
 
-    def _make(boot: dict[str, Any] | None = None, *, show: bool = False) -> tuple[MainWindow, FakeEngine]:
+    def _make(
+        boot: dict[str, Any] | None = None, *, show: bool = False, ui_state_path: Path | None = None,
+    ) -> tuple[MainWindow, FakeEngine]:
         engine = FakeEngine()
         root = tmp_path / f"install-{len(windows)}"
         root.mkdir()
@@ -274,7 +279,7 @@ def window_factory(qt_app, monkeypatch, tmp_path):
             engine,
             root,
             resources,
-            ui_state_path=tmp_path / f"ui-{len(windows)}.ini",
+            ui_state_path=ui_state_path or tmp_path / f"ui-{len(windows)}.ini",
             smoke_mode=True,
         )
         windows.append(win)
@@ -1268,6 +1273,61 @@ def test_failed_bootstrap_fences_profile_actions_and_old_callbacks(window_factor
     memory_dialog.deleteLater()
 
 
+def test_close_choice_persists_and_exits_without_entering_tray(window_factory, qt_app, tmp_path, monkeypatch):
+    state = tmp_path / "ui_state.ini"
+    window, engine = window_factory(show=True, ui_state_path=state)
+    settings = _open_settings(window, qt_app)
+    assert not settings.close_action.isVisible()
+    tabs = settings.tabs
+    assert [tabs.tabText(i) for i in (4, 5)] == ["程序运行", "使用说明"]
+    tabs.setCurrentIndex(4)
+    assert settings.close_action.isVisible() and settings.cache_label.isVisible()
+    assert settings.close_action.currentText() == "驻留系统托盘"
+    settings.close_action.setCurrentText("退出程序")
+    settings.close()
+    assert window.isVisible() and not engine.shutdown_requested
+    window.hide()
+
+    restored, worker = window_factory(make_boot(profile_version="another"), show=True, ui_state_path=state)
+    assert _open_settings(restored, qt_app).close_action.currentText() == "退出程序"
+    restored.settings_dialog.close()
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: pytest.fail("直接退出不应询问托盘状态"))
+    restored.tray = None
+    restored.close()
+    _pump(qt_app)
+    assert worker.shutdown_requested
+    assert not restored.isVisible()
+    assert ("shutdown", None) in restored.audio.actions
+    assert not any(c["args"] == ("tray",) for c in worker.pending("set_window_state"))
+
+
+def test_tray_unavailable_can_cancel_close(window_factory, qt_app, monkeypatch):
+    window, engine = window_factory(show=True)
+    window.tray = None
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.No)
+    window.close()
+    _pump(qt_app)
+    assert window.isVisible() and not engine.shutdown_requested
+
+
+def test_close_choice_can_switch_back_to_tray(window_factory, qt_app):
+    window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    settings.tabs.setCurrentIndex(4)
+    settings.close_action.setCurrentText("退出程序")
+    settings.close_action.setCurrentText("驻留系统托盘")
+    settings.close()
+    window.tray = object()
+    window._tray_hint_shown = True
+    engine.calls.clear()
+    window.close()
+    _pump(qt_app)
+    assert not window.isVisible() and not engine.shutdown_requested
+    assert engine.take("set_window_state")["args"] == ("tray",)
+    window.show_main()
+    assert window.isVisible()
+
+
 def test_hidden_tray_profile_switch_mutes_new_core_and_foreground_resets(window_factory, qt_app) -> None:
     from PySide6.QtGui import QCloseEvent
 
@@ -1567,6 +1627,61 @@ def test_native_show_window_restores_hidden_tray_window_with_core_tray_reset(tmp
     assert "NATIVE_ACTIVATION_OK" in result.stdout
 
 
+def test_reply_replay_button_and_priority(window_factory, tmp_path):
+    from PySide6.QtWidgets import QPushButton
+
+    path = tmp_path / "reply.wav"
+    path.write_bytes(b"audio")
+    message = make_message("reply", 1, role="assistant")
+    window, _ = window_factory(make_boot([message]), show=True)
+
+    def buttons():
+        return [b for b in window.history.findChildren(QPushButton) if b.accessibleName() in ("回放语音", "停止回放") and not b.isHidden()]
+
+    assert not buttons()
+    window._on_event({"type": "message.updated", "message": {**message, "replay_path": str(path)}})
+    buttons()[0].click()
+    assert window.audio.actions[-1] == ("play_local", (str(path), "reply"))
+    window._on_event({"type": "play", "play_id": "now", "kind": "say", "audio_path": str(path)})
+    buttons()[0].click()
+    assert window.audio.actions[-1][0] == "play_event"
+    window._on_event({"type": "cache.cleared"})
+    assert not buttons()
+
+
+def test_v050_preference_presets_and_free_input(window_factory, qt_app):
+    window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    style = settings.pref_expression
+    assert [style.itemText(i) for i in range(style.count()) if style.itemText(i)] == [
+        "活泼可爱", "温柔可人", "文静恬淡"
+    ]
+    settings.pref_relationship.setCurrentText("星舰副舰长")
+    style.setCurrentText("简洁明快")
+    settings.pref_personality.setText("耐心，沉着")
+    settings.pref_background.setPlainText("探索宇宙\n一起学习")
+    settings._save_preferences()
+    patch = engine.take("save_preferences")["args"][0]
+    assert patch["relationship"] == "星舰副舰长"
+    assert patch["expression"] == "简洁明快"
+    assert patch["personality"] == "耐心，沉着"
+    assert patch["background"] == "探索宇宙\n一起学习"
+
+
+def test_voice_verification_requires_explicit_upload_permission(window_factory, qt_app, monkeypatch):
+    window, engine = window_factory(show=True)
+    settings = _open_settings(window, qt_app)
+    alerts = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _, title, text: alerts.append(text))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    settings.tts_consent.setChecked(False)
+    settings._verify_model("tts")
+    assert "参考音频" in alerts[0] and not engine.pending("verify_model")
+    settings.tts_consent.setChecked(True)
+    settings._verify_model("tts")
+    assert engine.take("verify_model")["args"] == ("tts",)
+
+
 def test_toolbar_preserves_draft_and_controls_volume_and_settings(window_factory, qt_app):
     window, engine = window_factory(show=True)
     assert not window.send_btn.isEnabled()
@@ -1686,7 +1801,7 @@ def test_settings_modes_help_and_separate_cache_tab(window_factory, qt_app):
     assert dialog.auto_read.isVisible() and dialog.volume.isVisible()
     assert not engine.calls
     tabs = dialog.tabs
-    assert [tabs.tabText(i) for i in (4, 5)] == ["缓存", "使用说明"]
+    assert [tabs.tabText(i) for i in (4, 5)] == ["程序运行", "使用说明"]
     tabs.setCurrentIndex(4)
     assert dialog.cache_label.isVisible()
     tabs.setCurrentIndex(5)

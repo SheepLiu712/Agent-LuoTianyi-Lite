@@ -748,6 +748,11 @@ class MainWindow(QMainWindow):
         self.set_status("近期上下文摘要或用户画像已更新。")
 
     def _ev_cache_cleared(self, event: dict[str, Any]) -> None:
+        for view in self.history.views():
+            if view.get("replay_path"):
+                updated = {**view, "replay_path": ""}
+                self._touch_history_message(updated)
+                self.history.upsert(updated, scroll=False)
         self.set_status("朗读缓存已清理。")
         if self.settings_dialog is not None:
             self.settings_dialog.refresh_cache()
@@ -896,12 +901,16 @@ class MainWindow(QMainWindow):
         self.history.set_playing(mid, True)
 
     def play_local_voice(self, path: str, media_id: str = "") -> None:
-        if self.audio.is_playing and str((self.current_play_event or {}).get("kind") or "") in {"say", "sing"}:
+        event = self.current_play_event or {}
+        if event.get("kind") in {"say", "sing"} and self.audio.current_play_id == event.get("play_id"):
             self.set_status("正在播放天依的回复，请稍后再回放历史语音。")
             return
         if media_id and self._replaying == media_id and self.audio.current_play_id.startswith("local-"):
             self.audio.stop()
             self._set_replaying("")
+            return
+        if not Path(path).is_file():
+            self.set_status("语音文件已清理，无法回放。")
             return
         self.current_play_event = None
         self.audio.play_local(path, title=media_id)
@@ -909,6 +918,9 @@ class MainWindow(QMainWindow):
         self.set_status("")
 
     def _on_touch(self, area: str) -> None:
+        if (self.current_play_event or {}).get("kind") in {"say", "sing"} and self.audio.current_play_id:
+            return  # 正式发声时仅保留触摸圆环
+
         def done(payload: dict[str, Any]) -> None:
             if payload and payload.get("ok"):
                 value = payload.get("value") or {}
@@ -1267,8 +1279,23 @@ class MainWindow(QMainWindow):
         self.call("backup", (path,), {}, done)
 
     # ================================================================== 窗口 / 托盘 / 退出
+    @property
+    def quit_on_close(self) -> bool:
+        return self.ui_state.value("quit_on_close", False, type=bool)
+
+    def set_quit_on_close(self, enabled: bool) -> None:
+        self.ui_state.setValue("quit_on_close", enabled)
+        self.ui_state.sync()
+        if self.ui_state.status() != QSettings.Status.NoError:
+            log.error("无法保存主窗口关闭方式：%s", self.ui_state.fileName())
+            raise OSError("无法保存主窗口关闭方式")
+
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._force_quit:
+            event.accept()
+            return
+        if self.quit_on_close:
+            self.request_quit()
             event.accept()
             return
         if self.tray is None:
@@ -1281,7 +1308,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(
                 self, "已驻留后台",
                 "窗口关闭后程序仍会驻留在系统托盘：新消息只提示、不自动出声；驻留期间主动发言、动态检查与日记任务仍可能调用模型并产生费用。\n"
-                "可在托盘图标菜单选择“返回主窗口”或“退出程序”。",
+                "可在托盘图标菜单返回或退出，也可在「设置 → 程序运行」中更改关闭主窗口时的操作。",
             )
             self._tray_hint_shown = True
             self.ui_state.setValue("tray_hint_shown", True)

@@ -52,6 +52,10 @@ async def test_image_message_describe_original_preserved_and_failed_image_exclud
         assert chat_req["body"]["stream"] is True
         prompt = json.dumps(chat_req["body"]["messages"], ensure_ascii=False)
         assert "一张蓝色的方形图片" in prompt
+        persona = json.loads((paths.resources / "persona" / "persona.json").read_text(encoding="utf-8"))
+        system = chat_req["body"]["messages"][0]["content"]
+        assert "".join(persona["character_persona"]) in system
+        assert "".join(persona["speaking_style"]) in system
 
         # 失败图片：只有失败图片时不生成回复、不写助手消息、不调用聊天模型
         backend.function_responses.append(RuntimeError("vision down"))

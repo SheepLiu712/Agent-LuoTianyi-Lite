@@ -23,6 +23,7 @@ SETTINGS_SCHEMA_VERSION = 1
 SETTINGS_TOP_LEVEL_KEYS = frozenset(
     {"schema_version", "models", "one_key", "verification", "tts", "ui", "preferences", "memory", "voice"}
 )
+MAX_PREFERENCE_LENGTH = 400
 TTS_PROVIDER_DEFAULT = PURPOSE_SPECS["tts"].api_style
 TTS_PROVIDER_NAMES = frozenset({TTS_PROVIDER_DEFAULT})
 API_STYLES = frozenset(spec.api_style for spec in PURPOSE_SPECS.values())
@@ -154,7 +155,7 @@ def validate_settings(settings: Any, *, reference_stems: set[str]) -> None:
     if not isinstance(preferences, dict) or set(preferences) - set(PREFERENCE_KEYS):
         raise SettingsValidationError("偏好字段非法")
     for value in preferences.values():
-        if not isinstance(value, str) or len(value) > 400:
+        if not isinstance(value, str) or len(value) > MAX_PREFERENCE_LENGTH:
             raise SettingsValidationError("偏好文本非法")
     memory = settings.get("memory", {})
     if (

@@ -1,4 +1,4 @@
-"""设置对话框：模型与朗读、偏好与头像、主动发言与长期回忆、档案备份、缓存与说明。"""
+"""设置对话框：模型与朗读、偏好与头像、主动发言与长期回忆、档案备份、程序运行与说明。"""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ class SettingsDialog(QDialog):
         self._build_preferences_tab()
         self._build_behaviour_tab()
         self._build_archive_tab()
-        self._build_cache_tab()
+        self._build_runtime_tab()
         self._build_help_tab()
         bottom = QHBoxLayout()
         bottom.addStretch(1)
@@ -258,7 +258,7 @@ class SettingsDialog(QDialog):
         voice = self._section(layout, "朗读与音量", (
             "自动朗读需要启用语音合成。首次开启时会请你确认上传授权。\n\n"
             "每次合成都会把台词与参考音频上传到所选服务，可能产生费用。服务商可能临时处理文件。"
-            "合成音频保存在本机，可在缓存页清理。关闭自动朗读不影响点唱和手动回放。"
+            "合成音频保存在本机，可在「程序运行」页清理。关闭自动朗读不影响点唱和手动回放。"
         ))
         self.tts_consent = QCheckBox("允许语音合成上传台词和参考音频")
         self.auto_read = QCheckBox("自动朗读文字回复")
@@ -416,6 +416,9 @@ class SettingsDialog(QDialog):
     def _verify_model(self, purpose: str) -> None:
         if not self._ensure_profile_ready():
             return
+        if purpose == "tts" and not self.tts_consent.isChecked():
+            QMessageBox.information(self, "尚未授权", "请先允许上传台词和参考音频，再验证语音合成。")
+            return
         label = purpose_spec(purpose).label
         answer = QMessageBox.question(
             self, "验证模型（可能计费）",
@@ -498,11 +501,11 @@ class SettingsDialog(QDialog):
         form.addRow("称呼", self.pref_address)
         self.pref_expression = QComboBox()
         self.pref_expression.setEditable(True)
-        self.pref_expression.addItems(["", "活泼俏皮", "温柔体贴", "元气满满", "冷静简洁"])
+        self.pref_expression.addItems(["", "活泼可爱", "温柔可人", "文静恬淡"])
         self.pref_expression.setCurrentText("")
         form.addRow("表达风格", self.pref_expression)
         self.pref_personality = QLineEdit()
-        self.pref_personality.setPlaceholderText("希望天依表现出的性格特点")
+        self.pref_personality.setPlaceholderText("例如：温柔、耐心、善解人意（用逗号分隔）")
         form.addRow("性格特点", self.pref_personality)
         self.pref_background = QPlainTextEdit()
         self.pref_background.setPlaceholderText("补充双方的相处背景")
@@ -1034,11 +1037,26 @@ class SettingsDialog(QDialog):
         )
         self.import_btn.setEnabled(available and self._profile_ready())
 
-    # ================================================================== 缓存与说明
-    def _build_cache_tab(self) -> None:
+    # ================================================================== 程序运行与说明
+    def _build_runtime_tab(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setSpacing(14)
+        close = self._section(layout, "关闭主窗口时", (
+            "驻留系统托盘会隐藏主窗口并静音。后台任务仍可能调用模型并产生费用。托盘不可用时，程序会询问是否退出。\n\n"
+            "退出程序会停止播放和后台任务，等待本地写入完成后退出。\n\n"
+            "选择立即生效，同一安装目录的所有档案共用。最小化和关闭设置窗口不受影响。"
+        ))
+        self.close_action = QComboBox()
+        self.close_action.setAccessibleName("关闭主窗口时")
+        self.close_action.addItem("驻留系统托盘", False)
+        self.close_action.addItem("退出程序", True)
+        self.close_action.setCurrentIndex(self.close_action.findData(self.host.quit_on_close))
+        self.close_action.currentIndexChanged.connect(
+            lambda index: self.host.set_quit_on_close(self.close_action.itemData(index))
+        )
+        close.addWidget(self.close_action, 0, Qt.AlignmentFlag.AlignLeft)
+
         cache = self._section(layout, "朗读缓存", (
             "清理只会删除合成的朗读音频，清理后无法重播这些回复。原图、语音原件、头像、聊天、记忆和索引都会保留。"
         ))
@@ -1051,7 +1069,7 @@ class SettingsDialog(QDialog):
         clear_btn.clicked.connect(self._clear_cache)
         cl.addWidget(clear_btn)
         layout.addStretch(1)
-        self.tabs.addTab(_scroll(page), "缓存")
+        self.tabs.addTab(_scroll(page), "程序运行")
 
     def _build_help_tab(self) -> None:
         page = QWidget()
