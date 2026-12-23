@@ -83,7 +83,7 @@ async def test_missing_pack_is_honest_and_never_learns(paths, backend) -> None:
 
 @pytest.mark.asyncio
 async def test_singing_catalog_question_and_explicit_song_flow(paths, backend, monkeypatch) -> None:
-    import agentluo_lite.interaction.chat.service as chat_module
+    import agentluo_lite.interaction.chat.timing as chat_module
 
     monkeypatch.setattr(chat_module, "WAIT_AFTER_INPUT", 0.05)
     _write_pack(paths.resources)
