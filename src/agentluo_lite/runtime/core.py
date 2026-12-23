@@ -528,28 +528,19 @@ class Core:
 
     async def set_proactive(self, enabled: bool) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.set_proactive_enabled(bool(enabled))
-        self.chat.set_proactive_enabled(bool(enabled))
-        await self.events.emit("settings.updated", settings=self.settings.view())
-        return self.settings.view()
+        return await self.settings.set_proactive(enabled)
 
     async def set_auto_read(self, enabled: bool) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.set_auto_read(bool(enabled))
-        await self.events.emit("settings.updated", settings=self.settings.view())
-        return self.settings.view()
+        return await self.settings.set_auto_read(enabled)
 
     async def set_tts_consent(self, consent: bool) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.set_tts_consent(bool(consent))
-        await self.events.emit("settings.updated", settings=self.settings.view())
-        return self.settings.view()
+        return await self.settings.set_tts_consent(consent)
 
     async def set_volume(self, volume: float) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.set_volume(volume)
-        await self.events.emit("settings.updated", settings=self.settings.view())
-        return self.settings.view()
+        return await self.settings.set_volume(volume)
 
     async def set_avatar(self, path: str, crop: dict[str, int] | None = None) -> dict[str, Any]:
         self._require_not_paused()
@@ -622,21 +613,15 @@ class Core:
 
     async def save_one_key(self, api_key: str, workspace_id: str | None = None) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.save_one_key(api_key, workspace_id)
-        await self.settings.emit_models()
-        return self.config.status()
+        return await self.settings.save_one_key(api_key, workspace_id)
 
     async def save_manual_model(self, purpose: str, **fields: Any) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.save_manual(purpose, **fields)
-        await self.settings.emit_models()
-        return self.config.status()
+        return await self.settings.save_manual_model(purpose, **fields)
 
     async def clear_model_key(self, purpose: str) -> dict[str, Any]:
         self._require_not_paused()
-        self.config.clear_key(purpose)
-        await self.settings.emit_models()
-        return self.config.status()
+        return await self.settings.clear_model_key(purpose)
 
     async def verify_model(self, purpose: str) -> dict[str, Any]:
         self._require_not_paused()

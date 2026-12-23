@@ -22,7 +22,7 @@ def default_install_root() -> Path:
     env = os.environ.get("AGENTLUO_CHAT_ROOT")
     if env:
         return Path(env).expanduser().resolve()
-    # src/agentluo_lite/paths.py → 仓库根目录（开发运行）
+    # src/agentluo_lite/infrastructure/platform/paths.py → 仓库根目录（开发运行）
     return Path(__file__).resolve().parents[4]
 
 

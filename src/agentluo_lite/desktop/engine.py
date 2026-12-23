@@ -11,8 +11,9 @@ from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
-from agentluo_lite.runtime.core import Core
 from agentluo_lite.infrastructure.platform.paths import InstallPaths
+from agentluo_lite.runtime.commands import COMMANDS, Command
+from agentluo_lite.runtime.core import Core
 
 log = logging.getLogger(__name__)
 
@@ -174,7 +175,7 @@ class EngineThread(QThread):
     def invoke(
         self,
         op_id: str,
-        method: str,
+        method: Command,
         args: tuple[Any, ...] = (),
         kwargs: dict[str, Any] | None = None,
         *,
@@ -200,8 +201,8 @@ class EngineThread(QThread):
                         }
                     )
                     return
-                target = getattr(core, method)
-                value = target(*args, **kwargs)
+                target = COMMANDS[method]
+                value = target(core, *args, **kwargs)
                 if inspect.isawaitable(value):
                     value = await value
                 self.result.emit({"id": op_id, "ok": True, "value": value})
