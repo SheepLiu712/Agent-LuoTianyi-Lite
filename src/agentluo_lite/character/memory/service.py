@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import math
-import re
 import threading
 from collections import Counter
 from dataclasses import dataclass, field
@@ -14,53 +13,18 @@ from typing import Any, Callable, Iterable, Sequence
 
 from agentluo_lite.infrastructure.lifecycle import run_settled
 from agentluo_lite.infrastructure.models.client import ModelClient, ModelError, ModelNotReady
-from agentluo_lite.infrastructure.platform.paths import ProfilePaths, write_json_atomic
 from agentluo_lite.infrastructure.models.config import ModelConfigService
+from agentluo_lite.infrastructure.platform.paths import ProfilePaths, write_json_atomic
 from agentluo_lite.infrastructure.storage.chat_db import ChatDB
+from agentluo_lite.infrastructure.storage.chunks import CHUNKER_VERSION, TOKENIZER_VERSION, split_content, tokenize
 from agentluo_lite.infrastructure.storage.memory_db import MemoryDB
 from agentluo_lite.infrastructure.timeutil import now_iso
 
 log = logging.getLogger(__name__)
 
-_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
-_ALNUM_RE = re.compile(r"[a-z0-9]+")
-CHUNKER_VERSION = "lite-chunker-v1"
-TOKENIZER_VERSION = "cjk-bigram-v1"
-CHUNK_MAX_CHARS = 1600
-CHUNK_OVERLAP = 160
 MAX_ITEMS = 10
 MAX_TOKENS = 6000
 POOL_SIZE = 30
-
-
-def tokenize(text: str) -> list[str]:
-    lowered = (text or "").lower()
-    tokens: list[str] = []
-    for run in _CJK_RE.findall(lowered):
-        tokens.extend(run)
-        tokens.extend(run[i : i + 2] for i in range(len(run) - 1))
-    tokens.extend(_ALNUM_RE.findall(lowered))
-    return tokens
-
-
-def split_content(text: str, *, max_chars: int = CHUNK_MAX_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
-    content = (text or "").strip()
-    if not content:
-        return []
-    if len(content) <= max_chars:
-        return [content]
-    pieces: list[str] = []
-    start = 0
-    total = len(content)
-    while start < total:
-        end = min(total, start + max_chars)
-        piece = content[start:end].strip()
-        if piece:
-            pieces.append(piece)
-        if end >= total:
-            break
-        start = max(end - overlap, start + 1)
-    return pieces
 
 
 def _loads(raw: str | None, default: Any) -> Any:

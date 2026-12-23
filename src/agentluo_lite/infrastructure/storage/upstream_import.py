@@ -5,13 +5,24 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from agentluo_lite.character.memory.service import split_content, tokenize
 from agentluo_lite.infrastructure.platform.paths import ProfilePaths, write_json_atomic
-from agentluo_lite.infrastructure.timeutil import now_iso
-from agentluo_lite.infrastructure.storage.archive_support import ArchiveError, _guess_ext, _load_meta, _normalize_ts, _parse_materials, import_preferences
+from agentluo_lite.infrastructure.storage.archive_support import (
+    ArchiveError,
+    _guess_ext,
+    _load_meta,
+    _normalize_ts,
+    _parse_materials,
+    import_preferences,
+)
 from agentluo_lite.infrastructure.storage.chat_db import ChatDB
+from agentluo_lite.infrastructure.storage.chunks import split_content, tokenize
 from agentluo_lite.infrastructure.storage.memory_db import MemoryDB
-from agentluo_lite.infrastructure.storage.upstream_archive import _PERSONAL, _validate_call_metadata, _validate_call_session_fields
+from agentluo_lite.infrastructure.storage.upstream_archive import (
+    _PERSONAL,
+    _validate_call_metadata,
+    _validate_call_session_fields,
+)
+from agentluo_lite.infrastructure.timeutil import now_iso
 
 
 def _build_import_settings(data: dict[str, Any], base_settings: dict[str, Any]) -> dict[str, Any]:
