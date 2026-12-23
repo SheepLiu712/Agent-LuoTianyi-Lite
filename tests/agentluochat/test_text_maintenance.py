@@ -42,7 +42,7 @@ def test_apply_profile_changes_accepts_fenced_json_and_no_update() -> None:
 
 
 def test_diary_fence_processing_stays_distinct_from_json_wrapper() -> None:
-    from agentluo_lite.character.life.tasks import DiaryService
+    from agentluo_lite.character.life.diary import DiaryService
     from agentluo_lite.infrastructure.textutil import strip_code_fence
 
     raw = "正文前```x```正文后"

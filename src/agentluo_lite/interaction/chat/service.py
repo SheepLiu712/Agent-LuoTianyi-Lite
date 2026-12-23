@@ -11,20 +11,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from agentluo_lite.infrastructure.events import EventBus
-from agentluo_lite.infrastructure.lifecycle import run_settled
+from agentluo_lite.character.cognition.generation import ReplyGenerator
+from agentluo_lite.character.cognition.prompts import PromptLibrary, ReplyDraft
+from agentluo_lite.character.cognition.reply_text import (
+    ToneMapper,
+    build_sound_content,
+)
 from agentluo_lite.character.memory.maintenance import MaintenanceService
 from agentluo_lite.character.memory.service import MemoryService
-from agentluo_lite.infrastructure.models.client import ModelClient, ModelError, ModelNotReady
-from agentluo_lite.infrastructure.platform.paths import ProfilePaths
-from agentluo_lite.character.cognition.prompts import PromptLibrary, ReplyDraft
-from agentluo_lite.character.cognition.reply_text import SingingCue, SingingSegment, StreamingReplyParser, ToneMapper, build_sound_content
-from agentluo_lite.infrastructure.models.config import ModelConfigService, build_preference_context
 from agentluo_lite.character.skills.singing import SingingSelection, SingingService
+from agentluo_lite.infrastructure.events import EventBus
+from agentluo_lite.infrastructure.lifecycle import run_settled
+from agentluo_lite.infrastructure.models.client import ModelClient, ModelError
+from agentluo_lite.infrastructure.models.config import ModelConfigService
+from agentluo_lite.infrastructure.platform.paths import ProfilePaths
 from agentluo_lite.infrastructure.storage.chat_db import ChatDB
 from agentluo_lite.infrastructure.storage.media import MediaError, MediaStore
 from agentluo_lite.infrastructure.textutil import row_meta
-from agentluo_lite.infrastructure.timeutil import beijing_now, local_iso, now_iso
+from agentluo_lite.infrastructure.timeutil import local_iso, now_iso
 from agentluo_lite.interaction.touch import TouchService
 
 log = logging.getLogger(__name__)
@@ -49,8 +53,6 @@ class ActiveRound:
     cancelled: bool = False
     sound_stopped: bool = False
     generation_error: str | None = None
-    selection: SingingSelection | None = None
-    singing_segment: SingingSegment | None = None
     segment_index: int = 0
     synth_task: asyncio.Task | None = None
     play_future: asyncio.Future | None = None
@@ -95,7 +97,9 @@ class ChatService:
         self.tts_cache_dir = Path(cache_dir) / "tts"
         self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
         self._clock = clock or time.monotonic
-        self.tone_mapper = ToneMapper(prompts.tone_mapping)
+        self.generator = ReplyGenerator(
+            config, memory, singing, maintenance, prompts, db, client, ToneMapper(prompts.tone_mapping)
+        )
         self._expression_map = self._load_expression_map()
         self._wake = asyncio.Event()
         self._driver_task: asyncio.Task | None = None
@@ -722,122 +726,16 @@ class ChatService:
             self._wake.set()
 
     # ------------------------------------------------------------------ 生成
-    def _preference_context(self) -> tuple[str, str]:
-        return build_preference_context(self.config.preferences())
-
-    async def _build_messages(self, rt: ActiveRound) -> list[dict[str, str]]:
-        if rt.cancelled or self._exiting:
-            raise asyncio.CancelledError
-        address_instruction, preference_context = self._preference_context()
-        if rt.proactive:
-            query = "主动发起或延续一次交谈"
-            reply_topic = "（现在没有新的用户消息。你可以主动发起或延续一次交谈；如果实在没有想说的，可以保持沉默。）"
-        else:
-            parts: list[str] = []
-            raw_parts: list[str] = []
-            valid_index = 0
-            for item in rt.inputs:
-                if item["kind"] == "image":
-                    meta = row_meta(item)
-                    if meta.get("image_status") == "described" and meta.get("image_description"):
-                        valid_index += 1
-                        parts.append(f"{valid_index}. [一张图片]：{meta['image_description']}")
-                        raw_parts.append(f"[一张图片]：{meta['image_description']}")
-                    # 失败图片被排除，不虚构描述
-                else:
-                    text = str(item.get("content") or "").strip()
-                    if text:
-                        valid_index += 1
-                        parts.append(f"{valid_index}. {text}")
-                        raw_parts.append(text)
-            reply_topic = "【本批用户消息（按发送顺序）】\n" + "\n".join(parts)
-            # 选曲/回忆使用原始用户文本（不带编号前缀），保证显式点歌命令能正确匹配
-            query = "\n".join(raw_parts)
-        # 长期回忆
-        memory_text = ""
-        try:
-            if rt.cancelled or self._exiting:
-                raise asyncio.CancelledError
-            recall = await self.memory.recall(query, exclude_round_ids={rt.round_id})
-            memory_text = recall.render() if recall.available else ""
-            if not recall.available and recall.reason and self.config.settings.get("memory.recall_enabled", False):
-                self._emit_nowait("memory.unavailable", reason=recall.reason, round_id=rt.round_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            log.info("回忆失败：%s", type(exc).__name__)
-        knowledge = ""
-        singing_context = ""
-        singing_required = False
-        selection: SingingSelection | None = None
-        segment: SingingSegment | None = None
-        if not rt.proactive:
-            if rt.cancelled or self._exiting:
-                raise asyncio.CancelledError
-            try:
-                plan = await self.singing.prepare(query)
-            except Exception as exc:  # noqa: BLE001
-                log.info("点歌规划失败：%s", type(exc).__name__)
-                plan = None
-            if plan is not None:
-                singing_context = plan.context or ""
-                if plan.kind == "sing" and plan.segment is not None and plan.selection is not None:
-                    singing_required = True
-                    selection = plan.selection
-                    segment = plan.segment
-                elif plan.kind in {"no_sing", "no_match", "clarify"}:
-                    singing_context = plan.context or ""
-            knowledge = self.singing.knowledge_context(query)
-        rt.selection = selection
-        rt.singing_segment = segment
-        extra_knowledge = "\n".join(part for part in (memory_text, knowledge) if part)
-        conversation_history = self.maintenance.render_history()
-        template = self.prompts.reply_template("reply_agentluo")
-        messages = template.render(
-            character_persona=self.prompts.character_persona,
-            speaking_style=self.prompts.speaking_style,
-            address_instruction=address_instruction,
-            user_persona=self.db.get_profile().get("description") or "（暂无画像）",
-            preference_context=preference_context,
-            extra_knowledge=extra_knowledge or "无",
-            singing_context=singing_context,
-            singing_required=singing_required,
-            current_time=beijing_now().strftime("%Y-%m-%d %H:%M"),
-            conversation_history=conversation_history,
-            proactive=rt.proactive,
-            reply_topic=reply_topic,
-        )
-        return messages
-
     async def _generate_round(self, rt: ActiveRound) -> None:
         sentinel_pushed = False
 
-        async def push(items: tuple[Any, ...] | list[Any]) -> None:
-            for item in items:
-                if rt.cancelled or self._exiting:
-                    raise asyncio.CancelledError
-                if isinstance(item, SingingCue):
-                    if rt.selection is not None:
-                        await rt.queue.put(("sing", rt.selection))
-                else:
-                    await rt.queue.put(("draft", item))
-
         try:
-            if rt.cancelled or self._exiting:
-                raise asyncio.CancelledError
-            messages = await self._build_messages(rt)
-            if rt.cancelled or self._exiting:
-                raise asyncio.CancelledError
-            if not self.config.endpoint("chat").ready:
-                raise ModelNotReady("聊天模型尚未就绪，请先在设置中配置并验证聊天模型")
-            parser = StreamingReplyParser(self.tone_mapper, segment=rt.singing_segment)
-            if rt.cancelled or self._exiting:
-                raise asyncio.CancelledError
-            async for delta in self.client.chat_stream("chat", messages):
-                if rt.cancelled or self._exiting:
-                    raise asyncio.CancelledError
-                await push(parser.feed(delta))
-            await push(parser.finish())
+            async for item in self.generator.stream(
+                rt.round_id, rt.inputs, proactive=rt.proactive,
+                cancelled=lambda: rt.cancelled or self._exiting, notify=self._emit_nowait,
+            ):
+                kind = "sing" if isinstance(item, SingingSelection) else "draft"
+                await rt.queue.put((kind, item))
         except asyncio.CancelledError:
             rt.cancelled = True
         except Exception as exc:  # noqa: BLE001
