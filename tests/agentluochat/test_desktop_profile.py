@@ -471,9 +471,9 @@ sys.path.insert(0, str(ROOT))
 import httpx
 
 import tests.agentluochat.test_desktop_ui as dui
-from agentluo_lite.core import Core
+from agentluo_lite.runtime.core import Core
 from agentluo_lite.desktop import main_window as mw
-from agentluo_lite.paths import InstallPaths
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
 from tests.agentluochat.conftest import FakeBackend
 
 tmp = Path(os.environ["LITE_PROBE_TMP"])
@@ -617,7 +617,7 @@ def test_minimized_qt_core_playback_and_profile_cut_do_not_enter_tray(tmp_path: 
 
 @pytest.mark.asyncio
 async def test_real_core_rejects_stale_expected_version_before_index_build(paths, backend) -> None:
-    from agentluo_lite.core import CoreError
+    from agentluo_lite.runtime.core import CoreError
     from tests.agentluochat.conftest import make_core
 
     core = make_core(paths, backend)

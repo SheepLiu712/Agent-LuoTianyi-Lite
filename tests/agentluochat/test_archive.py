@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite.storage.archive import ArchiveError, inspect_lite_backup, inspect_upstream_v2
+from agentluo_lite.infrastructure.storage.archive import ArchiveError, inspect_lite_backup, inspect_upstream_v2
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until
 
 OWNER = "src-user"
@@ -312,7 +312,7 @@ async def test_upstream_rejects_second_import_after_personal_data(paths, backend
 
 @pytest.mark.asyncio
 async def test_lite_backup_restore_roundtrip_and_bad_archive(paths, backend, tmp_path, monkeypatch) -> None:
-    from agentluo_lite import chat as chat_module
+    import agentluo_lite.interaction.chat.service as chat_module
 
     monkeypatch.setattr(chat_module, "WAIT_AFTER_INPUT", 0.05)
     core = make_core(paths, backend)

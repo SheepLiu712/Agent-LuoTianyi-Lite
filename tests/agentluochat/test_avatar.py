@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageOps
 
-from agentluo_lite.core import CoreError
-from agentluo_lite.storage.media import MediaError
+from agentluo_lite.runtime.core import CoreError
+from agentluo_lite.infrastructure.storage.media import MediaError
 from tests.agentluochat.conftest import configure_one_key, make_core, wait_until
 
 

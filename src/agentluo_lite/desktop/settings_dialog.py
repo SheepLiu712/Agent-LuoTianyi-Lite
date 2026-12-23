@@ -13,11 +13,11 @@ from PySide6.QtWidgets import (
     QRadioButton, QStyle, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
-from ..model_registry import PURPOSES, purpose_spec
-from ..settings import RELATIONSHIP_PRESETS
-from .avatar_crop_dialog import AvatarCropDialog, AvatarImageError, load_avatar_image
-from .styles import PRIMARY_BUTTON_STYLE, SETTINGS_STYLE, TITLE_STYLE
-from .view_state import memory_live, normalize_memory_state
+from agentluo_lite.infrastructure.models.registry import PURPOSES, purpose_spec
+from agentluo_lite.infrastructure.models.config import RELATIONSHIP_PRESETS
+from agentluo_lite.desktop.avatar_crop_dialog import AvatarCropDialog, AvatarImageError, load_avatar_image
+from agentluo_lite.desktop.styles import PRIMARY_BUTTON_STYLE, SETTINGS_STYLE, TITLE_STYLE
+from agentluo_lite.desktop.view_state import memory_live, normalize_memory_state
 
 log = logging.getLogger(__name__)
 
@@ -921,7 +921,7 @@ class SettingsDialog(QDialog):
         self.host.call("cancel_build_index", (), {}, done)
 
     def _open_memory_list(self) -> None:
-        from .widgets import MemoryListDialog
+        from agentluo_lite.desktop.widgets import MemoryListDialog
 
         if not self._ensure_profile_ready():
             return

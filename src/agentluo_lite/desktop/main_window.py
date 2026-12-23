@@ -14,15 +14,15 @@ from PySide6.QtWidgets import (
     QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QSizePolicy, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
-from .audio import AudioController
-from .call_records import CallRecordsDialog
-from .engine import EngineThread
-from .live2d import Live2DWidget
-from .moments_dialog import MomentsDialog
-from .settings_dialog import SettingsDialog
-from .styles import INPUT_STYLE, PRIMARY_BUTTON_STYLE, TOOL_BUTTON_STYLE, VOLUME_STYLE, WINDOW_STYLE
-from .view_state import merge_history_snapshot, merge_older_messages, normalize_memory_state
-from .widgets import ArchiveChooseDialog, HistoryList
+from agentluo_lite.desktop.audio import AudioController
+from agentluo_lite.desktop.call_records import CallRecordsDialog
+from agentluo_lite.desktop.engine import EngineThread
+from agentluo_lite.desktop.live2d import Live2DWidget
+from agentluo_lite.desktop.moments_dialog import MomentsDialog
+from agentluo_lite.desktop.settings_dialog import SettingsDialog
+from agentluo_lite.desktop.styles import INPUT_STYLE, PRIMARY_BUTTON_STYLE, TOOL_BUTTON_STYLE, VOLUME_STYLE, WINDOW_STYLE
+from agentluo_lite.desktop.view_state import merge_history_snapshot, merge_older_messages, normalize_memory_state
+from agentluo_lite.desktop.widgets import ArchiveChooseDialog, HistoryList
 
 log = logging.getLogger(__name__)
 

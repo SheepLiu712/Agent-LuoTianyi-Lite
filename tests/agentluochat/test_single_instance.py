@@ -15,7 +15,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from agentluo_lite import __main__ as cli  # noqa: E402
-from agentluo_lite.single_instance import (  # noqa: E402
+from agentluo_lite.runtime.single_instance import (  # noqa: E402
     ERROR_ALREADY_EXISTS,
     AcquireStatus,
     SingleInstanceError,
@@ -512,7 +512,7 @@ def test_real_windows_mutex_is_held_across_local_processes(tmp_path: Path) -> No
     root = _mkdir(tmp_path / "multiprocess")
     script = (
         "import sys\n"
-        "from agentluo_lite.single_instance import SingleInstanceGuard\n"
+        "from agentluo_lite.runtime.single_instance import SingleInstanceGuard\n"
         "guard = SingleInstanceGuard(sys.argv[1])\n"
         "status = guard.acquire()\n"
         "print(status.value, flush=True)\n"

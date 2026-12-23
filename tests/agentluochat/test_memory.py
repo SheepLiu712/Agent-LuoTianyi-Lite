@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agentluo_lite import memory as memory_module
+import agentluo_lite.character.memory.service as memory_module
 from tests.agentluochat.conftest import configure_one_key, make_core, wait_until
 
 

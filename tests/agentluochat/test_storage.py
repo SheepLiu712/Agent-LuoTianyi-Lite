@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite.paths import ProfilePaths
-from agentluo_lite.storage.archive import (
+from agentluo_lite.infrastructure.platform.paths import ProfilePaths
+from agentluo_lite.infrastructure.storage.archive import (
     ArchiveError,
     CHAT_SCHEMA_VERSION,
     LITE_BACKUP_FORMAT,
@@ -18,9 +18,9 @@ from agentluo_lite.storage.archive import (
     inspect_lite_backup,
     restore_lite_backup_into_profile,
 )
-from agentluo_lite.storage.chat_db import ChatDB, SCHEMA as CHAT_SCHEMA
-from agentluo_lite.storage.memory_db import MemoryDB
-from agentluo_lite.storage.upstream_import import _import_calls
+from agentluo_lite.infrastructure.storage.chat_db import ChatDB, SCHEMA as CHAT_SCHEMA
+from agentluo_lite.infrastructure.storage.memory_db import MemoryDB
+from agentluo_lite.infrastructure.storage.upstream_import import _import_calls
 
 
 class _BaseException(BaseException):
@@ -50,7 +50,7 @@ def store(request, tmp_path):
 
 
 def test_shared_sqlite_store_base_and_pragmas(store) -> None:
-    from agentluo_lite.storage.sqlite_store import SQLiteStore
+    from agentluo_lite.infrastructure.storage.sqlite_store import SQLiteStore
 
     kind, db = store
     assert isinstance(db, SQLiteStore)
@@ -493,7 +493,7 @@ def test_lite_backup_rejects_manifest_and_db_schema_mismatch(tmp_path) -> None:
 
 
 def test_restore_constructor_failure_closes_chat_db_and_keeps_archive(tmp_path, monkeypatch) -> None:
-    import agentluo_lite.storage.archive as archive_module
+    import agentluo_lite.infrastructure.storage.archive as archive_module
 
     chat_v1 = tmp_path / "chat-v1.sqlite"
     _make_v1_chat_db(chat_v1)
@@ -523,7 +523,7 @@ def test_restore_constructor_failure_closes_chat_db_and_keeps_archive(tmp_path, 
 
 
 def test_import_constructor_failure_closes_chat_db(tmp_path, monkeypatch) -> None:
-    import agentluo_lite.storage.upstream_import as import_module
+    import agentluo_lite.infrastructure.storage.upstream_import as import_module
 
     closed: list[str] = []
     original_close = ChatDB.close

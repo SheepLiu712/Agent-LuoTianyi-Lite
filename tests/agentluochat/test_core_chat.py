@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite import chat as chat_module
-from agentluo_lite.core import CoreError
-from agentluo_lite.paths import InstallPaths
-from agentluo_lite.secrets import SecretBindingError, SecretStore
+import agentluo_lite.interaction.chat.service as chat_module
+from agentluo_lite.runtime.core import CoreError
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
+from agentluo_lite.infrastructure.platform.secrets import SecretBindingError, SecretStore
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until
 
 

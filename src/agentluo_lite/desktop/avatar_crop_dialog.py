@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
-from ..avatar_crop import MAX_AVATAR_BYTES
+from agentluo_lite.application.profile.avatar_crop import MAX_AVATAR_BYTES
 
 MAX_AVATAR_PIXELS = 40_000_000
 

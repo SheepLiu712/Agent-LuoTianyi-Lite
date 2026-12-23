@@ -8,8 +8,8 @@ import logging
 import sys
 from pathlib import Path
 
-from .paths import InstallPaths, default_install_root
-from .single_instance import AcquireStatus, SingleInstanceError, SingleInstanceGuard
+from agentluo_lite.infrastructure.platform.paths import InstallPaths, default_install_root
+from agentluo_lite.runtime.single_instance import AcquireStatus, SingleInstanceError, SingleInstanceGuard
 
 log = logging.getLogger(__name__)
 WINDOW_TITLE = "洛天依 · AgentluoChat Lite"
@@ -164,15 +164,15 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"无法创建或写入安装目录：{exc}", file=sys.stderr)
             return 1
-        from .desktop.logging_setup import setup_logging
+        from agentluo_lite.desktop.logging_setup import setup_logging
 
         setup_logging(paths.logs)
         # 原生 Live2D 初始化必须在创建 QApplication 之前
-        from .desktop.live2d import prepare_live2d
+        from agentluo_lite.desktop.live2d import prepare_live2d
 
         native_ready = prepare_live2d()
-        from .desktop.engine import EngineThread
-        from .desktop.main_window import MainWindow
+        from agentluo_lite.desktop.engine import EngineThread
+        from agentluo_lite.desktop.main_window import MainWindow
 
         app = _create_application()
         resources = _resolve_resources(root)

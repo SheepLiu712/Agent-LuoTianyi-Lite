@@ -4,13 +4,13 @@ import json
 
 import pytest
 
-from agentluo_lite.maintenance import MaintenanceService, apply_profile_changes
-from agentluo_lite.prompts import PromptLibrary
+from agentluo_lite.character.memory.maintenance import MaintenanceService, apply_profile_changes
+from agentluo_lite.character.cognition.prompts import PromptLibrary
 from tests.agentluochat.conftest import configure_one_key, make_core
 
 
 def test_strip_code_fence_and_row_meta_wrapper_semantics() -> None:
-    from agentluo_lite.textutil import row_meta, strip_code_fence
+    from agentluo_lite.infrastructure.textutil import row_meta, strip_code_fence
 
     assert strip_code_fence("  ```json\n{\"a\": 1}\n```  ") == '{"a": 1}'
     assert strip_code_fence('{"a": 1}') == '{"a": 1}'
@@ -42,8 +42,8 @@ def test_apply_profile_changes_accepts_fenced_json_and_no_update() -> None:
 
 
 def test_diary_fence_processing_stays_distinct_from_json_wrapper() -> None:
-    from agentluo_lite.tasks import DiaryService
-    from agentluo_lite.textutil import strip_code_fence
+    from agentluo_lite.character.life.tasks import DiaryService
+    from agentluo_lite.infrastructure.textutil import strip_code_fence
 
     raw = "正文前```x```正文后"
     assert DiaryService._format_diary(raw, "2026-03-01") == "正文前正文后"

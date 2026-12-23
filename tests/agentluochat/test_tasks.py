@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agentluo_lite.moments import MomentError
+from agentluo_lite.interaction.social.moments import MomentError
 from tests.agentluochat.conftest import configure_one_key, make_core
 
 BEIJING = timezone(timedelta(hours=8))
@@ -241,7 +241,7 @@ async def test_dynamic_reply_accepts_code_fenced_json_wrapper(paths, backend) ->
 async def test_moment_pagination_keeps_posts_from_same_second(paths, backend, monkeypatch):
     core = make_core(paths, backend)
     try:
-        monkeypatch.setattr("agentluo_lite.moments.now_iso", lambda: "2026-12-21T10:00:00+00:00")
+        monkeypatch.setattr("agentluo_lite.interaction.social.moments.now_iso", lambda: "2026-12-21T10:00:00+00:00")
         for text in ["早安", "午安", "晚安", "好梦"]:
             await core.publish_post(text)
         first = await core.moments_list(limit=2)

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from agentluo_lite import chat as chat_module
+import agentluo_lite.interaction.chat.service as chat_module
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until
 
 
@@ -173,7 +173,7 @@ async def test_same_touch_uses_full_voice_catalog_with_matching_expression_witho
         expected = {item["audio_path"]: item["expression"] for item in manifest}
         # 固定抽样顺序，确保即使连续点击同一个部位也能听到清单中的每条语音。
         choices = iter(range(len(expected)))
-        monkeypatch.setattr("agentluo_lite.touch.choice", lambda pool: pool[next(choices)])
+        monkeypatch.setattr("agentluo_lite.interaction.touch.choice", lambda pool: pool[next(choices)])
         for _ in expected:
             assert (await core.touch("头"))["sound"]
         await wait_until(lambda: len(playback.plays) == len(expected))
