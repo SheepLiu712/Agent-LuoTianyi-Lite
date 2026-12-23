@@ -28,25 +28,35 @@ def build_services(runtime: Core, profile: ProfilePaths) -> ProfileServices:
     chat_db: ChatDB | None = None
     memory_db: MemoryDB | None = None
     try:
+        events = runtime.events.scoped(profile.version) if runtime.admission is not None else runtime.events
         settings_store = SettingsStore(profile.settings_file)
-        config = ModelConfigService(settings_store, runtime.secrets)
         chat_db = ChatDB(profile.chat_db)
+        # 双端导入沿用本机预设。整档恢复使用独立密钥目录，切档失败时旧档仍可用。
+        secrets = runtime.install_secrets
+        voices = runtime.paths.data / "voices"
+        if runtime.restored_secret_factory is not None and chat_db.get_meta("restored_from_backup") == "1":
+            secrets = runtime.restored_secret_factory(profile.version)
+            voices = voices / profile.version
+        config = ModelConfigService(settings_store, secrets)
         memory_db = MemoryDB(profile.memory_db)
         client = ModelClient(
             config,
+            admission=(lambda: runtime.admission() if runtime.profile.version == profile.version else None)
+            if runtime.admission is not None else None,
             client=runtime._http_client,
             transport=runtime._transport if runtime._http_client is None else None,
             reference_loader=runtime._load_reference,
-            flash_voice=FlashVoice(runtime.paths.resources / "tts" / "flash_lively.wav", runtime.paths.data / "voices"),
+            flash_voice=FlashVoice(runtime.paths.resources / "tts" / "flash_lively.wav", voices),
         )
         memory = MemoryService(
-            profile, chat_db, memory_db, config, client, runtime.paths.index_dir(profile.version)
+            profile, chat_db, memory_db, config, client, runtime.paths.index_dir(profile.version),
+            index_factory=runtime.index_factory,
         )
         maintenance = MaintenanceService(chat_db, memory, config, client, runtime._prompts())
         media = MediaStore(profile, chat_db)
         singing = SingingService(runtime.paths.resources, chat_db, config, client, runtime._prompts())
         touch_service = TouchService(runtime.paths.resources)
-        moments = MomentsService(chat_db, memory, runtime.events)
+        moments = MomentsService(chat_db, memory, events)
         chat = ChatService(
             profile=profile,
             cache_dir=runtime.paths.cache_dir(profile.version, ""),
@@ -59,16 +69,17 @@ def build_services(runtime: Core, profile: ProfilePaths) -> ProfileServices:
             media=media,
             singing=singing,
             touch=touch_service,
-            events=runtime.events,
+            events=events,
             tts_reference_loader=runtime._load_reference,
-            pause_guard=lambda: runtime._paused,
+            pause_guard=lambda: runtime._paused or runtime.background_blocked(),
+            begin_round=client.begin_operation if runtime.admission is not None else None,
         )
         dynamic = DynamicInteractionRunner(
-            chat_db, moments, config, client, runtime._prompts(), runtime.events
+            chat_db, moments, config, client, runtime._prompts(), events
         )
         diary = DiaryService(
             profile, chat_db, moments, memory, config, client, runtime._prompts(),
-            runtime.events, clock=runtime._clock,
+            events, clock=runtime._clock,
         )
         return ProfileServices(
             profile=profile,

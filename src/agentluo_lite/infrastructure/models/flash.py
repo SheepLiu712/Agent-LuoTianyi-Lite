@@ -7,7 +7,7 @@ import base64
 import hashlib
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -61,15 +61,20 @@ class FlashVoice:
             return voice
 
 
-async def stream_pcm(ep: Endpoint, voice: str, text: str) -> AsyncIterator[bytes]:
+async def stream_pcm(
+    ep: Endpoint, voice: str, text: str, *, admit: Callable[[Endpoint], None]
+) -> AsyncIterator[bytes]:
     """每个连接仅发送一个任务。只有收到服务端完成事件才允许提交缓存。"""
     address = "wss://" + urlsplit(ep.base_url).netloc + "/api-ws/v1/inference"
     task_id = uuid.uuid4().hex
     headers = {"Authorization": f"Bearer {ep.api_key}"}
+    admit(ep)
     async with connect(address, additional_headers=headers, open_timeout=15, close_timeout=1) as socket:
         async def send(action: str, **payload) -> None:
             header = {"action": action, "task_id": task_id, "streaming": "duplex"}
-            await socket.send(json.dumps({"header": header, "payload": payload}))
+            message = json.dumps({"header": header, "payload": payload})
+            admit(ep)
+            await socket.send(message)
 
         await send(
             "run-task", task_group="audio", task="tts", function="SpeechSynthesizer", model=ep.model,

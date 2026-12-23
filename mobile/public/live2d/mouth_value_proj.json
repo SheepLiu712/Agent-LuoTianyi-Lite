@@ -1,0 +1,15 @@
+{
+    "mouth_value_projection":{
+        "joy": -1,
+        "curious": -1,
+        "shy": -1,
+        "normal":-1,
+        "angry":-1,
+        "dumb":1,
+        "fear":0.732,
+        "sad":-1,
+        "ease":-1,
+        "like":1,
+        "moemoe":1
+    }
+}

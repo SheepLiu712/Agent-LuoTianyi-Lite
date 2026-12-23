@@ -241,7 +241,7 @@ async def test_dynamic_reply_accepts_code_fenced_json_wrapper(paths, backend) ->
 async def test_moment_pagination_keeps_posts_from_same_second(paths, backend, monkeypatch):
     core = make_core(paths, backend)
     try:
-        monkeypatch.setattr("agentluo_lite.interaction.social.moments.now_iso", lambda: "2026-12-21T10:00:00+00:00")
+        monkeypatch.setattr("agentluo_lite.interaction.social.moments._moment_time", lambda: "2026-12-21T10:00:00+00:00")
         for text in ["早安", "午安", "晚安", "好梦"]:
             await core.publish_post(text)
         first = await core.moments_list(limit=2)
@@ -249,6 +249,49 @@ async def test_moment_pagination_keeps_posts_from_same_second(paths, backend, mo
         last = first["posts"][-1]
         second = await core.moments_list(limit=2, before=(last["created_at"], last["id"]))
         assert not second["has_more"]
+        assert second == await core.moments_list(limit=2, before=[last["created_at"], last["id"]])
+        with pytest.raises(MomentError, match="游标"):
+            await core.moments_list(before=[last["created_at"]])
         assert {p["content"] for p in first["posts"] + second["posts"]} == {"早安", "午安", "晚安", "好梦"}
+    finally:
+        await core.shutdown()
+
+@pytest.mark.asyncio
+async def test_mobile_mark_read_keeps_new_replies_until_their_list_is_visible(paths, backend, monkeypatch):
+    core = make_core(paths, backend)
+    try:
+        # 在同一秒内交错发布、打开动态、收到评论及已读回执。
+        ticks = iter(datetime(2026, 12, 21, 10, microsecond=i, tzinfo=timezone.utc) for i in range(1, 20))
+        monkeypatch.setattr("agentluo_lite.interaction.social.moments.now_utc", lambda: next(ticks))
+        post = await core.publish_post("今天吃什么？")
+        await core.moments.publish_agent_reply(post_id=post["id"], content="小笼包！")
+        await core.publish_post("更新的动态在首页")
+        first = await core.moments_list(limit=1, include_inbox=True)
+        assert first["posts"][0]["id"] != post["id"]
+        assert first["inbox"][0]["post_content"] == post["content"]
+        assert first["inbox"][0]["content"] == "小笼包！"
+        assert (await core.mark_read(seen_ids=[]))["unread"] == 1
+        assert first["unread"] == 1
+        parent = await core.comment(post["id"], "我也想吃。")
+        await core.moments.publish_agent_reply(
+            post_id=post["id"], parent_comment_id=parent["id"], content="那一起去吧！"
+        )
+        assert (await core.mark_read(seen_ids=[first["inbox"][0]["key"]]))["unread"] == 2
+        second = await core.moments_list(include_inbox=True)
+        assert second["inbox"][1]["parent_content"] == parent["content"]
+        ids = [entry["key"] for entry in second["inbox"]]
+        assert (await core.mark_read(seen_ids=[ids[0], ids[0]]))["unread"] == 2
+        assert second["unread"] == 2
+        assert (await core.mark_read(seen_ids=ids))["unread"] == 0
+        diary, created = await core.moments.publish_diary(target_date="2026-12-21", content="晚安")
+        assert created and not diary["allow_comment"]
+        third = await core.moments_list(include_inbox=True)
+        assert third["unread"] == 1 and third["inbox"][0]["content"] == "晚安"
+        assert (await core.mark_read(seen_ids=[ids[0]]))["unread"] == 1
+        # 兼容可能携带旧评论开关的外部资料，日记仍一律不可评论。
+        core.chat_db.execute("UPDATE dynamic_posts SET allow_comment=1 WHERE id=?", (diary["id"],))
+        assert not (await core.moment_detail(diary["id"]))["allow_comment"]
+        with pytest.raises(MomentError, match="不允许评论"):
+            await core.comment(diary["id"], "私密日记不可评论")
     finally:
         await core.shutdown()

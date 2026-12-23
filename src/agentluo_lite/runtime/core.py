@@ -11,7 +11,7 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -31,7 +31,7 @@ from agentluo_lite.infrastructure.lifecycle import (
     wait_future_settled,
 )
 from agentluo_lite.infrastructure.models.client import ModelError, ModelNotReady
-from agentluo_lite.infrastructure.models.config import PURPOSES
+from agentluo_lite.infrastructure.models.config import PURPOSES, SettingsStore
 from agentluo_lite.infrastructure.platform.paths import InstallPaths, ProfilePaths
 from agentluo_lite.infrastructure.platform.secrets import SecretStore
 from agentluo_lite.infrastructure.storage.archive import (
@@ -78,6 +78,10 @@ class Core:
         dynamic_interval: float = 240.0,
         diary_interval: float = 20.0,
         clock=None,
+        secret_store: SecretStore | None = None,
+        restored_secret_factory: Callable[[str], SecretStore] | None = None,
+        index_factory: Callable | None = None,
+        admission: Callable[[], int | None] | None = None,
     ) -> None:
         self.paths = paths.ensure()
         initial_profile = self.paths.ensure_active_profile()
@@ -87,7 +91,10 @@ class Core:
         self._diary_interval = float(diary_interval)
         self._clock = clock
         self._window_state = "foreground"
-        self.secrets = SecretStore(self.paths.secrets_dir)
+        self.install_secrets = secret_store or SecretStore(self.paths.secrets_dir)
+        self.restored_secret_factory = restored_secret_factory
+        self.index_factory = index_factory
+        self.admission = admission
         self.events = EventBus()
         self._loops: list[asyncio.Task] = []
         self._index_task: asyncio.Task | None = None
@@ -96,6 +103,7 @@ class Core:
         self._index_build: _IndexBuild | None = None
         self._next_index_token = 0
         self._diary_wake = asyncio.Event()
+        self._foreground_wake = asyncio.Event()
         self._lifecycle = WriteGate()
         self._profile_generation = 0
         self._services: ProfileServices | None = None
@@ -132,6 +140,7 @@ class Core:
         self.profile = services.profile
         self.settings_store = services.settings_store
         self.config = services.config
+        self.secrets = services.config.secrets
         self.chat_db = services.chat_db
         self.memory_db = services.memory_db
         self.client = services.client
@@ -141,10 +150,12 @@ class Core:
         self.singing = services.singing
         self.moments = services.moments
         self.chat = services.chat
-        self.settings = SettingsActions(self.config, self.events, self.chat.set_proactive_enabled)
-        self.cache = ProfileCache(self.paths.cache / self.profile.version, self.events)
+        events = self.events.scoped(self.profile.version) if self.admission is not None else self.events
+        self.settings = SettingsActions(self.config, events, self.chat.set_proactive_enabled)
+        self.cache = ProfileCache(self.paths.cache / self.profile.version, events)
         self.dynamic = services.dynamic
         self.diary = services.diary
+        self._diary_start_pending = self.admission is not None
 
     def _prompts(self):
         from agentluo_lite.character.cognition.prompts import PromptLibrary
@@ -195,7 +206,7 @@ class Core:
         return result
 
     # ------------------------------------------------------------------ 生命周期
-    async def start(self) -> None:
+    async def start(self, *, check_diary: bool = True) -> None:
         if self._started:
             return
         self._started = True
@@ -208,8 +219,11 @@ class Core:
         permit = self._lifecycle.admit()
         if permit is not None:
             try:
-                diary = self.diary
-                await diary.on_startup()
+                if check_diary and self._can_check_diary():
+                    if self.admission is not None:
+                        self.client.begin_operation()
+                    self._diary_start_pending = False
+                    await self.diary.on_startup()
             except Exception as exc:  # noqa: BLE001
                 log.warning("启动时日记补试失败：%s", type(exc).__name__)
             finally:
@@ -359,16 +373,32 @@ class Core:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def background_blocked(self) -> bool:
+        return self.admission is not None and self.admission() is None
+
+    def _can_check_diary(self) -> bool:
+        # 新机恢复尚无模型时，不消耗昨天唯一的一次补写机会。
+        return self.admission is None or (
+            not self.background_blocked() and self.config.endpoint("function").ready
+        )
+
     async def _dynamic_loop(self) -> None:
         while not self._exiting:
             try:
                 await asyncio.sleep(self._dynamic_interval)
+                while self.background_blocked() and not self._exiting:
+                    self._foreground_wake.clear()
+                    await self._foreground_wake.wait()
                 if self._exiting:
                     break
                 permit = self._lifecycle.admit()
                 if permit is None:
                     continue
                 try:
+                    if self.background_blocked():
+                        continue
+                    if self.admission is not None:
+                        self.client.begin_operation()
                     await self.dynamic.run_once()
                 finally:
                     permit.release()
@@ -391,11 +421,18 @@ class Core:
                 if permit is None:
                     continue
                 try:
+                    if not self._can_check_diary():
+                        continue
+                    if self.admission is not None:
+                        self.client.begin_operation()
                     diary = self.diary
                     today = beijing_date_str()
                     crossed = today != self._last_date
                     self._last_date = today
-                    if crossed:
+                    if self._diary_start_pending:
+                        self._diary_start_pending = False
+                        await diary.on_startup()
+                    elif crossed:
                         await diary.on_midnight_crossed()
                     else:
                         await diary.on_messages_changed()
@@ -407,7 +444,9 @@ class Core:
                 log.warning("日记检查循环异常：%s", type(exc).__name__)
 
     async def _on_event(self, event: dict[str, Any]) -> None:
-        if event.get("type") == "round_finished":
+        if event.get("type") == "round_finished" or (
+            self._diary_start_pending and event.get("type") == "models.updated"
+        ):
             self._diary_wake.set()
 
     # ------------------------------------------------------------------ 状态
@@ -416,6 +455,7 @@ class Core:
         context = self.chat_db.get_context()
         return {
             "version": "0.1.0",
+            "active_round": self.chat.active_round,
             "profile": {
                 "version": self.profile.version,
                 "import_available": self.chat_db.import_available() and not self.chat_db.has_personal_data(),
@@ -480,8 +520,8 @@ class Core:
     async def input_state(self, state: str) -> dict[str, Any]:
         return await self.chat.input_state(state)
 
-    async def stop_playback(self) -> dict[str, Any]:
-        return await self.chat.stop_playback()
+    async def stop_playback(self, *, expected_play_id: str | None = None) -> dict[str, Any]:
+        return await self.chat.stop_playback(expected_play_id=expected_play_id)
 
     async def playback_ended(self, play_id: str, status: str) -> dict[str, Any]:
         await self.chat.playback_ended(play_id, status)
@@ -490,6 +530,8 @@ class Core:
     async def set_window_state(self, state: str) -> dict[str, Any]:
         self._window_state = "tray" if state == "tray" else "foreground"
         await self._apply_chat_window_state(self.chat, self._window_state)
+        if self._window_state == "foreground":
+            self._foreground_wake.set()
         return {"ok": True}
 
     @staticmethod
@@ -852,8 +894,8 @@ class Core:
         finally:
             permit.release()
 
-    async def memory_list(self, limit: int = 200) -> dict[str, Any]:
-        items = self.memory.list_items(limit=limit)
+    async def memory_list(self, limit: int = 200, offset: int = 0) -> dict[str, Any]:
+        items = self.memory.list_items(limit=limit, offset=max(0, offset))
         return {"items": [self._memory_view(item) for item in items], "status": await self.memory_status()}
 
     def _memory_view(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -875,13 +917,26 @@ class Core:
         return {"deleted": deleted}
 
     # ------------------------------------------------------------------ 动态
-    async def moments_list(self, limit: int = 50, before: str | tuple[str, str] | None = None) -> dict[str, Any]:
-        return self.moments.list_posts(limit=limit, before=before)
+    async def moments_list(
+        self, limit: int = 50, before: str | tuple[str, str] | list[str] | None = None,
+        *, include_inbox: bool = False,
+    ) -> dict[str, Any]:
+        # 手机接口经 JSON 传递复合游标，桌面直接传元组。
+        if isinstance(before, list):
+            if len(before) != 2 or not all(isinstance(part, str) and part for part in before):
+                raise MomentError("动态分页游标无效")
+            before = (before[0], before[1])
+        page = self.moments.list_posts(limit=limit, before=before)
+        if include_inbox:
+            page["inbox"] = self.moments.unread_inbox()
+        return page
 
     async def moment_detail(self, post_id: str) -> dict[str, Any]:
         post = self.moments.get_post(post_id)
         if post is None:
             raise MomentError("动态不存在")
+        if post["image_refs"]:
+            post["images"] = [self.media.view(media_id) for media_id in post["image_refs"]]
         return post
 
     def media_view(self, media_id: str) -> dict[str, Any]:
@@ -904,10 +959,10 @@ class Core:
         finally:
             permit.release()
 
-    async def mark_read(self) -> dict[str, Any]:
+    async def mark_read(self, seen_ids: list[str] | None = None) -> dict[str, Any]:
         permit = self._admit_operation()
         try:
-            return await self.moments.mark_read()
+            return await self.moments.mark_read(seen_ids=seen_ids)
         finally:
             permit.release()
 
@@ -1024,6 +1079,18 @@ class Core:
         if tmp_dir:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def _restore_backup(self, loaded: dict[str, Any], profile: ProfilePaths) -> None:
+        restore_lite_backup_into_profile(loaded, profile)
+        if self.restored_secret_factory is not None:
+            # 仅在候选档案首次落盘时撤销来源设备的授权，重启后保留本机新授权。
+            SettingsStore(profile.settings_file).update({
+                "one_key": {"workspace_id": ""},
+                "models": {"tts": {"base_url": ""}},
+                "tts": {"auto_read": False, "consent": False, "enrollment": False},
+                "memory": {"recall_enabled": False},
+                "ui": {"proactive_enabled": False},
+            })
+
     async def _commit_archive_profile(self, *, kind: str, loaded: dict[str, Any], writer) -> dict[str, Any]:
         new_version = self.paths.new_version()
         new_profile = self.paths.profile(new_version)
@@ -1096,7 +1163,7 @@ class Core:
                 return await self._commit_archive_profile(
                     kind="lite",
                     loaded=loaded,
-                    writer=lambda profile: restore_lite_backup_into_profile(loaded, profile),
+                    writer=lambda profile: self._restore_backup(loaded, profile),
                 )
             raise ArchiveError("未知的归档类型")
 

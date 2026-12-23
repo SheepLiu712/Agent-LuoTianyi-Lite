@@ -1,5 +1,7 @@
 # AgentluoChat-Lite
 
+Android 移植版位于 [mobile](mobile/)，复用本地 Python 核心，采用独立档案和设备密钥库。构建与实测范围见[安卓移植规格](docs/开发进程文档/SPEC/AgentluoChat-Lite-Android/SPEC.md#九移植验收记录)。以下为 Windows 版本说明。
+
 独立、单用户、本地优先的 Windows 桌面聊天程序，功能范围见[产品需求文档（PRD）](docs/开发进程文档/PRD/AgentluoChat-Lite/PRD.md)，验收依据见[功能规格说明（SPEC）](docs/开发进程文档/SPEC/AgentluoChat-Lite/SPEC.md)。
 
 - **形态**：PySide6 Widgets 桌面窗口 + 原生 Live2D（`live2d-py`），单一 Python 进程与进程内事件循环；不启动本地服务、不监听端口。

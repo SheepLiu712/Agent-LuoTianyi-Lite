@@ -54,6 +54,7 @@ class ChatService:
         tts_reference_loader: Callable[[str], tuple[bytes, str, str]] | None = None,
         clock: Callable[[], float] | None = None,
         pause_guard: Callable[[], bool] | None = None,
+        begin_round: Callable[[], None] | None = None,
     ) -> None:
         self.profile = profile
         self.db = db
@@ -66,6 +67,7 @@ class ChatService:
         self.singing = singing
         self.touch_service = touch
         self.events = events
+        self._begin_round = begin_round
         self._pause_guard = pause_guard or (lambda: False)
         self.tts_cache_dir = Path(cache_dir) / "tts"
         self.tts_cache_dir.mkdir(parents=True, exist_ok=True)
@@ -117,6 +119,8 @@ class ChatService:
         if self._started:
             return
         self._started = True
+        if self._begin_round:
+            self._recover_interrupted()
         self._driver_task = asyncio.create_task(self._driver(), name="chat-driver")
 
     def _cancel_once(self, task: asyncio.Task | None) -> None:
@@ -303,6 +307,21 @@ class ChatService:
         await self._wait_task(task, propagate_error=True)
 
     # ------------------------------------------------------------------ 对外命令
+    def _recover_interrupted(self) -> None:
+        # 只处理本机入库时打过待答标记的消息。系统回收进程时没有退出回调。
+        rows = self.db.query("""SELECT m.* FROM messages m WHERE m.role='user'
+            AND m.read_only=0 AND m.meta_json LIKE '%"awaiting_reply": true%'""")
+        for row in rows:
+            meta = row_meta(row)
+            if not meta.pop("awaiting_reply", False):
+                continue
+            batch = self.db.messages_for_round(row["round_id"]) if row["round_id"] else []
+            if not any(m["role"] == "assistant" for m in batch) and not meta.get("no_reply"):
+                meta.update(unanswered=True, interrupted=True)
+                if meta.get("image_status") == "pending":
+                    meta["image_status"] = "failed"
+            self.db.update_message(row["id"], meta_json=json.dumps(meta, ensure_ascii=False))
+
     async def send_text(self, text: str) -> dict[str, Any]:
         if self._exiting:
             raise RuntimeError("程序正在退出")
@@ -319,6 +338,7 @@ class ChatService:
             row = self.db.add_message(
                 id=message_id, role="user", kind="text", content=content, model_content=content,
                 status="displayed", created_at=ts,
+                meta_json=json.dumps({"awaiting_reply": True}) if self._begin_round else "{}",
             )
             await self._accept_input(row)
             return {"message_id": message_id, "seq": row["seq"]}
@@ -357,7 +377,7 @@ class ChatService:
                 row = self.db.add_message(
                     id=message_id, role="user", kind="image", content="[图片]", model_content="",
                     media_id=record_id, status="displayed", created_at=ts,
-                    meta_json=json.dumps({"image_status": "pending"}, ensure_ascii=False),
+                    meta_json=json.dumps({"image_status": "pending", **({"awaiting_reply": True} if self._begin_round else {})}),
                 )
                 accepted = True
                 await self._accept_input(row, start_image=True)
@@ -455,8 +475,12 @@ class ChatService:
         self._wake.set()
         return {"ok": True}
 
-    async def stop_playback(self) -> dict[str, Any]:
-        if self._current is not None:
+    @property
+    def active_round(self) -> str | None:
+        return self._current.round_id if self._current and not self._current.finished else None
+
+    async def stop_playback(self, *, expected_play_id: str | None = None) -> dict[str, Any]:
+        if self._current is not None and (expected_play_id is None or self._current.current_play_id == expected_play_id):
             self._stop_sound(self._current)
         return {"ok": True}
 
@@ -607,6 +631,8 @@ class ChatService:
 
     # ------------------------------------------------------------------ 轮次启动
     def _start_round(self, *, proactive: bool = False) -> None:
+        if self._begin_round:
+            self._begin_round()
         if self._current is not None:
             return
         inputs: list[dict[str, Any]] = []
@@ -761,6 +787,9 @@ class ChatService:
             else:
                 status = "completed"
             self.db.finalize_round(rt.round_id, status)
+            if self._begin_round:
+                for row in user_rows:
+                    self._set_message_flags(row["id"], awaiting_reply=False)
             if rt.generation_error and not char_rows:
                 for r in user_rows:
                     self._mark_unanswered(r["id"])
@@ -828,7 +857,7 @@ class ChatService:
         self._set_message_flags(message_id, unanswered=True, interrupted=True)
 
     def _mark_batch_no_reply(self, message_id: str) -> None:
-        self._set_message_flags(message_id, no_reply=True)
+        self._set_message_flags(message_id, no_reply=True, awaiting_reply=False)
 
     def _schedule_maintenance(self) -> None:
         if self._exiting:

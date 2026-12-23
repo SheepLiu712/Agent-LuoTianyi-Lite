@@ -16,6 +16,16 @@ class EventBus:
     def __init__(self) -> None:
         self._listeners: list[EventListener] = []
 
+    def scoped(self, version: str) -> EventBus:
+        bus = EventBus()
+
+        async def forward(event):
+            await self.emit(event["type"], **{k: v for k, v in event.items() if k not in {"type", "profile_version"}},
+                            profile_version=version)
+
+        bus.subscribe(forward)
+        return bus
+
     def subscribe(self, listener: EventListener) -> Callable[[], None]:
         self._listeners.append(listener)
         return lambda: self.unsubscribe(listener)

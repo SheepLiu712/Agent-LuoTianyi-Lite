@@ -1,0 +1,8 @@
+/android/
+/node_modules/
+/.expo/
+**/.gradle/
+*.keystore
+*.jks
+*.log
+.env*

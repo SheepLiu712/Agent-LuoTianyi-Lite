@@ -1,0 +1,21 @@
+{
+  "name": "agentluo-lite",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "scripts": {
+    "generate": "expo prebuild --platform android --no-install",
+    "android": "expo run:android",
+    "ios": "expo run:ios"
+  },
+  "dependencies": {
+    "expo": "~54.0.34",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "react-native-webview": "13.15.0",
+    "react-native-safe-area-context": "5.6.2",
+    "expo-constants": "18.0.13",
+    "expo-font": "14.0.12",
+    "@expo/vector-icons": "15.1.1"
+  }
+}

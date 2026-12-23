@@ -1,11 +1,13 @@
 # 来源与许可说明
 
-AgentluoChat-Lite 是独立实现的本地桌面程序，参考并选择性复用了
+AgentluoChat-Lite 是本地优先的 Windows 桌面和 Android 程序，参考并选择性复用了
 [`SheepLiu712/Agent-LuoTianyi`](https://github.com/SheepLiu712/Agent-LuoTianyi)
 `dev` 分支 `62009fe3e29d7aeb68befc4cf24f85aeda6a7e5d` 中 MIT 许可的部分提示词、人设设定、语气映射、
 回复解析协议、归档校验思路与 Live2D 模型资源（上游根 `LICENSE` 保存在 `LICENSE.upstream`）。
 
 ## 随包资源来源
+
+Android 版复用上游 `1b7b6bdd` 的移动端 Live2D 网页、模型、背景和部分界面资源，适配单机命令与原生播放。上游代码许可见 `LICENSE.upstream`。角色、模型、美术、歌曲和参考音频的使用与再分发须分别核对权利方授权。Expo、React Native、Android WebView 组件、Chaquopy 与随包 Python 依赖按各自许可使用。
 
 - `resources/prompts/*.json`、`resources/persona/*.json`：取自上游 `server/res/agent/` 的提示词与人设（仅保留新实现实际使用的 7 个 JSON，已移除未被引用的旧通话/采集/学歌/城市漫步等提示词）；
   其中 `reply_agentluo.json`、`singing_selection_agentluo.json` 为本项目按规格改写（移除学习歌曲、非家人关系限制等旧规则），`diary_prompt.json`、`dynamic_reply_prompt.json` 已加入统一当前偏好上下文变量。
@@ -31,6 +33,6 @@ AgentluoChat-Lite 是独立实现的本地桌面程序，参考并选择性复�
 ## 数据与隐私
 
 - 本程序不含账号、登录、录音、麦克风、实时通话、自动学歌、下载、百科采集或自动更新功能。
-- 模型密钥只以 Windows DPAPI 加密保存在本机 `data/secrets/`，绑定服务地址；不会写入日志、备份或随包资源。
+- Windows 通过 DPAPI 保护模型密钥，Android 使用系统密钥库保护应用私有目录中的加密凭据。凭据绑定服务地址，不随备份和安装包迁移。
 - 导入、预览、查看旧记录、播放本地音频不调用模型；模型调用只会发生在本机所配置服务地址的对应用途。
 - 本项目不提供任何形式的担保；外部模型服务的可用性、费用、条款与生成内容合规由使用者自行确认。
