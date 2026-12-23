@@ -133,6 +133,8 @@ python tools/build_song_pack.py --knowledge-db "<knowledge_db.db>" --songs-dir "
 
 ## 开发文档
 
+参与开发前请阅读[开发守则](docs/开发守则.md)和[代码地图](docs/代码地图.md)。AI 协作入口见 [AGENTS.md](AGENTS.md)。
+
 - [产品需求（PRD）](docs/开发进程文档/PRD/)记录产品范围和业务术语。
 - [功能规格（SPEC）](docs/开发进程文档/SPEC/)记录功能行为、接口和验收标准。
 - [历史归档](docs/archived/README.md)收录已完成的[六模块重构](docs/archived/REFACTOR.md)、迁移清单、调研、实施计划和验证证据。
