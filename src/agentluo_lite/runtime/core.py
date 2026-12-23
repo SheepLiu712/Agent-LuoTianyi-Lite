@@ -15,8 +15,11 @@ from typing import Any
 
 import httpx
 
+from agentluo_lite.application.cache import ProfileCache
+from agentluo_lite.application.migration import inspect_archive
 from agentluo_lite.application.profile.avatar_crop import read_bounded, render_avatar_crop, validate_crop_shape
-from agentluo_lite.interaction.chat.service import ChatService
+from agentluo_lite.application.settings import SettingsActions
+from agentluo_lite.character.memory.service import MemoryService
 from agentluo_lite.infrastructure.events import EventBus
 from agentluo_lite.infrastructure.lifecycle import (
     CoreError,
@@ -27,30 +30,24 @@ from agentluo_lite.infrastructure.lifecycle import (
     settle_future_ignoring_cancel,
     wait_future_settled,
 )
-from agentluo_lite.character.memory.maintenance import MaintenanceService
-from agentluo_lite.character.memory.service import MemoryService
-from agentluo_lite.infrastructure.models.client import ModelClient, ModelError, ModelNotReady
-from agentluo_lite.interaction.social.moments import MomentError, MomentsService
+from agentluo_lite.infrastructure.models.client import ModelError, ModelNotReady
+from agentluo_lite.infrastructure.models.config import PURPOSES
 from agentluo_lite.infrastructure.platform.paths import InstallPaths, ProfilePaths
-from agentluo_lite.runtime.profile_services import ProfileServices
 from agentluo_lite.infrastructure.platform.secrets import SecretStore
-from agentluo_lite.infrastructure.models.config import PURPOSES, ModelConfigService, SettingsStore
-from agentluo_lite.character.skills.singing import SingingService
 from agentluo_lite.infrastructure.storage.archive import (
     ArchiveError,
     import_upstream_into_profile,
-    inspect_lite_backup,
-    inspect_upstream_v2,
     package_lite_backup,
     restore_lite_backup_into_profile,
     snapshot_lite_backup,
 )
-from agentluo_lite.infrastructure.storage.chat_db import ChatDB
-from agentluo_lite.infrastructure.storage.media import MediaError, MediaStore
-from agentluo_lite.infrastructure.storage.memory_db import MemoryDB
-from agentluo_lite.character.life.tasks import DiaryService, DynamicInteractionRunner
+from agentluo_lite.infrastructure.storage.media import MediaError
 from agentluo_lite.infrastructure.timeutil import beijing_date_str, now_iso
-from agentluo_lite.interaction.touch import TouchService
+from agentluo_lite.interaction.chat.service import ChatService
+from agentluo_lite.interaction.social.moments import MomentError
+from agentluo_lite.runtime.bootstrap import build_services
+from agentluo_lite.runtime.profile_services import ProfileServices
+from agentluo_lite.runtime.profile_switch import switch_profile
 
 log = logging.getLogger(__name__)
 
@@ -127,76 +124,7 @@ class Core:
 
     # ------------------------------------------------------------------ 装配
     def _build_services(self, profile: ProfilePaths) -> ProfileServices:
-        """独立装配候选服务图，不修改当前 Core 状态；失败时关闭已建候选资源。"""
-        chat_db: ChatDB | None = None
-        memory_db: MemoryDB | None = None
-        try:
-            settings_store = SettingsStore(profile.settings_file)
-            config = ModelConfigService(settings_store, self.secrets)
-            chat_db = ChatDB(profile.chat_db)
-            memory_db = MemoryDB(profile.memory_db)
-            client = ModelClient(
-                config,
-                client=self._http_client,
-                transport=self._transport if self._http_client is None else None,
-                reference_loader=self._load_reference,
-            )
-            memory = MemoryService(
-                profile, chat_db, memory_db, config, client, self.paths.index_dir(profile.version)
-            )
-            maintenance = MaintenanceService(chat_db, memory, config, client, self._prompts())
-            media = MediaStore(profile, chat_db)
-            singing = SingingService(self.paths.resources, chat_db, config, client, self._prompts())
-            touch_service = TouchService(self.paths.resources)
-            moments = MomentsService(chat_db, memory, self.events)
-            chat = ChatService(
-                profile=profile,
-                cache_dir=self.paths.cache_dir(profile.version, ""),
-                db=chat_db,
-                memory=memory,
-                maintenance=maintenance,
-                config=config,
-                client=client,
-                prompts=self._prompts(),
-                media=media,
-                singing=singing,
-                touch=touch_service,
-                events=self.events,
-                tts_reference_loader=self._load_reference,
-                pause_guard=lambda: self._paused,
-            )
-            dynamic = DynamicInteractionRunner(
-                chat_db, moments, config, client, self._prompts(), self.events
-            )
-            diary = DiaryService(
-                profile, chat_db, moments, memory, config, client, self._prompts(),
-                self.events, clock=self._clock,
-            )
-            return ProfileServices(
-                profile=profile,
-                settings_store=settings_store,
-                config=config,
-                chat_db=chat_db,
-                memory_db=memory_db,
-                client=client,
-                memory=memory,
-                maintenance=maintenance,
-                media=media,
-                singing=singing,
-                moments=moments,
-                chat=chat,
-                dynamic=dynamic,
-                diary=diary,
-            )
-        except BaseException:
-            # ModelClient 的资源按需创建，同步装配阶段失败时尚无自有连接需要关闭。
-            for db in (chat_db, memory_db):
-                if db is not None:
-                    try:
-                        db.close()
-                    except Exception:  # noqa: BLE001
-                        pass
-            raise
+        return build_services(self, profile)
 
     def _install_services(self, services: ProfileServices) -> None:
         self._profile_generation += 1
@@ -213,6 +141,8 @@ class Core:
         self.singing = services.singing
         self.moments = services.moments
         self.chat = services.chat
+        self.settings = SettingsActions(self.config, self.events, self.chat.set_proactive_enabled)
+        self.cache = ProfileCache(self.paths.cache / self.profile.version, self.events)
         self.dynamic = services.dynamic
         self.diary = services.diary
 
@@ -499,7 +429,7 @@ class Core:
             "history": self.chat.history_page(limit=60),
             "models": self.config.status(),
             "preferences": self.config.preferences(),
-            "settings": self._settings_view(),
+            "settings": self.settings.view(),
             "memory": self.memory.stats(),
             "moments_unread": self.moments.unread_count(),
             "avatar": self.avatar_info(),
@@ -594,42 +524,32 @@ class Core:
     # ------------------------------------------------------------------ 偏好 / 开关 / 头像
     async def save_preferences(self, patch: dict[str, Any]) -> dict[str, Any]:
         self._require_not_paused()
-        prefs = self.config.save_preferences(patch)
-        await self.events.emit("settings.updated", settings=self._settings_view())
-        return prefs
-
-    def _settings_view(self) -> dict[str, Any]:
-        return {
-            "proactive_enabled": self.config.proactive_enabled(),
-            "auto_read": self.config.auto_read(),
-            "tts_consent": self.config.tts_consent(),
-            "volume": self.config.volume(),
-        }
+        return await self.settings.save_preferences(patch)
 
     async def set_proactive(self, enabled: bool) -> dict[str, Any]:
         self._require_not_paused()
         self.config.set_proactive_enabled(bool(enabled))
         self.chat.set_proactive_enabled(bool(enabled))
-        await self.events.emit("settings.updated", settings=self._settings_view())
-        return self._settings_view()
+        await self.events.emit("settings.updated", settings=self.settings.view())
+        return self.settings.view()
 
     async def set_auto_read(self, enabled: bool) -> dict[str, Any]:
         self._require_not_paused()
         self.config.set_auto_read(bool(enabled))
-        await self.events.emit("settings.updated", settings=self._settings_view())
-        return self._settings_view()
+        await self.events.emit("settings.updated", settings=self.settings.view())
+        return self.settings.view()
 
     async def set_tts_consent(self, consent: bool) -> dict[str, Any]:
         self._require_not_paused()
         self.config.set_tts_consent(bool(consent))
-        await self.events.emit("settings.updated", settings=self._settings_view())
-        return self._settings_view()
+        await self.events.emit("settings.updated", settings=self.settings.view())
+        return self.settings.view()
 
     async def set_volume(self, volume: float) -> dict[str, Any]:
         self._require_not_paused()
         self.config.set_volume(volume)
-        await self.events.emit("settings.updated", settings=self._settings_view())
-        return self._settings_view()
+        await self.events.emit("settings.updated", settings=self.settings.view())
+        return self.settings.view()
 
     async def set_avatar(self, path: str, crop: dict[str, int] | None = None) -> dict[str, Any]:
         self._require_not_paused()
@@ -698,27 +618,24 @@ class Core:
 
     # ------------------------------------------------------------------ 模型配置
     def models_status(self) -> dict[str, Any]:
-        return self.config.status()
-
-    async def _emit_models(self) -> None:
-        await self.events.emit("models.updated", models=self.config.status())
+        return self.settings.models_status()
 
     async def save_one_key(self, api_key: str, workspace_id: str | None = None) -> dict[str, Any]:
         self._require_not_paused()
         self.config.save_one_key(api_key, workspace_id)
-        await self._emit_models()
+        await self.settings.emit_models()
         return self.config.status()
 
     async def save_manual_model(self, purpose: str, **fields: Any) -> dict[str, Any]:
         self._require_not_paused()
         self.config.save_manual(purpose, **fields)
-        await self._emit_models()
+        await self.settings.emit_models()
         return self.config.status()
 
     async def clear_model_key(self, purpose: str) -> dict[str, Any]:
         self._require_not_paused()
         self.config.clear_key(purpose)
-        await self._emit_models()
+        await self.settings.emit_models()
         return self.config.status()
 
     async def verify_model(self, purpose: str) -> dict[str, Any]:
@@ -750,7 +667,7 @@ class Core:
                 raise CoreError("配置已变更，验证结果已丢弃，请重新验证")
             result = {"purpose": purpose, "ok": bool(ok), "message": message}
             await self.events.emit("model.verification", **result)
-            await self._emit_models()
+            await self.settings.emit_models()
             return result
         finally:
             config.discard_verification(ticket)
@@ -995,26 +912,11 @@ class Core:
 
     # ------------------------------------------------------------------ 缓存
     def cache_size(self) -> int:
-        root = self.paths.cache / self.profile.version
-        if not root.is_dir():
-            return 0
-        return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+        return self.cache.cache_size()
 
     async def clear_cache(self) -> dict[str, Any]:
         self._require_not_paused()
-        root = self.paths.cache / self.profile.version
-        freed = self.cache_size()
-        if root.is_dir():
-            for child in root.iterdir():
-                if child.is_dir():
-                    shutil.rmtree(child, ignore_errors=True)
-                else:
-                    try:
-                        child.unlink()
-                    except OSError:
-                        pass
-        await self.events.emit("cache.cleared", freed=freed)
-        return {"freed": freed}
+        return await self.cache.clear_cache()
 
     def cached_tts_path(self, message_id: str) -> str:
         return self.chat.cached_tts_path(message_id)
@@ -1058,14 +960,7 @@ class Core:
         try:
             preview_generation = self._preview_generation
             profile_version = self.profile.version
-            if kind == "upstream":
-                if not self.chat_db.import_available() or self.chat_db.has_personal_data():
-                    raise ArchiveError("当前档案已有个人交互或已导入/恢复过档案，不能再次导入原项目数据")
-                loaded = await run_settled(inspect_upstream_v2, Path(path))
-            elif kind == "lite":
-                loaded = await run_settled(inspect_lite_backup, Path(path))
-            else:
-                raise ArchiveError("未知的导入类型")
+            loaded = await inspect_archive(kind, path, self.chat_db)
             if (
                 preview_generation != self._preview_generation
                 or profile_version != self.profile.version
@@ -1119,136 +1014,6 @@ class Core:
         if tmp_dir:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    def _seal_gate(self, reason: str) -> None:
-        message = (
-            f"{reason}；当前进程已锁定写入，请重启程序或手动恢复档案标记：{self.paths.current_file}"
-        )
-        self._lifecycle.seal(message)
-        log.error("核心进入密封状态：%s", message)
-
-    async def _discard_candidate(self, candidate: ProfileServices | None) -> None:
-        if candidate is None:
-            return
-        try:
-            await settle_future_ignoring_cancel(
-                asyncio.ensure_future(candidate.chat.shutdown())
-            )
-        except BaseException:  # noqa: BLE001
-            pass
-        try:
-            await self._close_services(candidate)
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:  # noqa: BLE001
-            log.warning("清理候选档案服务失败：%s", type(exc).__name__)
-
-    async def _recover_old_profile(
-        self, old_profile: ProfilePaths, old_services: ProfileServices | None
-    ) -> None:
-        if old_services is not None:
-            try:
-                await self._close_services(old_services)
-            except asyncio.CancelledError:
-                pass
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            fresh = self._build_services(old_profile)
-        except BaseException as exc:
-            self._seal_gate(f"回滚旧档案服务装配失败（{type(exc).__name__}）")
-            raise CoreError(self._lifecycle.sealed_message) from exc
-        self._install_services(fresh)
-        self._last_date = beijing_date_str()
-        try:
-            await self._apply_chat_window_state(fresh.chat, self._window_state)
-            await fresh.chat.start()
-        except BaseException as exc:
-            self._seal_gate(f"回滚旧档案聊天启动失败（{type(exc).__name__}）")
-            raise CoreError(self._lifecycle.sealed_message) from exc
-
-    async def _post_commit_finish(
-        self, old_services: ProfileServices | None, new_services: ProfileServices, new_version: str
-    ) -> None:
-        if old_services is not None and old_services is not new_services:
-            try:
-                await self._close_services(old_services)
-            except asyncio.CancelledError:
-                pass
-            except BaseException as exc:  # noqa: BLE001
-                log.warning("关闭旧档案资源失败：%s", type(exc).__name__)
-        try:
-            await self._apply_chat_window_state(new_services.chat, self._window_state)
-            await new_services.chat.start()
-        except BaseException as exc:  # noqa: BLE001
-            log.warning("启动新档案聊天失败：%s", type(exc).__name__)
-        for event_type, payload in (
-            ("profile.changed", {"version": new_version}),
-            ("moments.updated", {"reason": "profile_changed"}),
-        ):
-            try:
-                await self.events.emit(event_type, **payload)
-            except BaseException as exc:  # noqa: BLE001
-                log.warning("档案切换通知失败（%s）：%s", event_type, type(exc).__name__)
-
-    async def _switch_profile(self, new_version: str) -> None:
-        if self._lifecycle.sealed:
-            raise CoreError(self._lifecycle.sealed_message)
-        old_services = self._services
-        old_profile = self.profile
-        old_version = old_profile.version
-        old_chat = old_services.chat if old_services is not None else self.chat
-        # 1) 先独立装配候选；失败时旧图原样保留
-        try:
-            candidate = self._build_services(self.paths.profile(new_version))
-        except BaseException:
-            raise
-        old_stopped = False
-        try:
-            # 2) 排空旧工作，不关闭旧资源以便标记失败时恢复
-            await self._cancel_live_index()
-            old_stopped = True
-            await self._await_task_settled(old_chat.shutdown())
-            await self._await_task_settled(old_chat.settle_background_writes())
-            if old_services is not None:
-                await self._await_task_settled(old_services.memory.settle_workers())
-        except BaseException:
-            await self._discard_candidate(candidate)
-            if old_stopped:
-                await self._recover_old_profile(old_profile, old_services)
-            raise
-        # 3) 短非等待提交：标记 + 安装候选图
-        try:
-            self.paths.switch_current(new_version)
-        except BaseException as switch_exc:
-            marker_new = self.paths.active_version() == new_version
-            if marker_new:
-                try:
-                    self.paths.switch_current(old_version)
-                except BaseException as restore_exc:
-                    await self._discard_candidate(candidate)
-                    self._seal_gate(
-                        f"档案标记已切到新版本但恢复旧标记失败（{type(restore_exc).__name__}）"
-                    )
-                    raise CoreError(self._lifecycle.sealed_message) from switch_exc
-            await self._discard_candidate(candidate)
-            if old_stopped:
-                await self._recover_old_profile(old_profile, old_services)
-            raise
-        self._install_services(candidate)
-        self._invalidate_previews()
-        self._last_date = beijing_date_str()
-        # 4) 提交后清理与通知独立结算，取消/异常都不回滚已提交身份
-        post_task = asyncio.create_task(
-            self._post_commit_finish(old_services, candidate, new_version),
-            name="core-profile-post-commit",
-        )
-        self._post_commit_tasks.add(post_task)
-        post_task.add_done_callback(self._post_commit_tasks.discard)
-        try:
-            await asyncio.shield(post_task)
-        except BaseException:  # noqa: BLE001
-            pass
-
     async def _commit_archive_profile(self, *, kind: str, loaded: dict[str, Any], writer) -> dict[str, Any]:
         new_version = self.paths.new_version()
         new_profile = self.paths.profile(new_version)
@@ -1272,7 +1037,7 @@ class Core:
                 reported_version = writer_result.get("profile_version")
                 if reported_version is not None and reported_version != new_version:
                     raise ArchiveError("归档写入结果与目标档案版本不一致")
-            await self._switch_profile(new_version)
+            await switch_profile(self, new_version)
             return result
         except BaseException:
             if self.paths.active_version() != new_version:
@@ -1296,9 +1061,7 @@ class Core:
             if self._get_preview(preview_id) is not preview:
                 raise ArchiveError("预览已失效，请重新选择归档并预览")
             if kind == "upstream":
-                if not self.chat_db.import_available() or self.chat_db.has_personal_data():
-                    raise ArchiveError("当前档案已有个人交互或已导入/恢复过档案，不能再次导入原项目数据")
-                loaded = await run_settled(inspect_upstream_v2, Path(preview["path"]))
+                loaded = await inspect_archive(kind, preview["path"], self.chat_db)
                 if loaded["counts"] != preview["counts"] or loaded["manifest"] != preview["manifest"]:
                     raise ArchiveError("归档内容在预览后发生变化，请重新预览")
                 if self._get_preview(preview_id) is not preview:
@@ -1315,7 +1078,7 @@ class Core:
             if kind == "lite":
                 if not confirm_replace:
                     raise ArchiveError("恢复 Lite 备份会替换当前整档，需要明确确认")
-                loaded = await run_settled(inspect_lite_backup, Path(preview["path"]))
+                loaded = await inspect_archive(kind, preview["path"], self.chat_db)
                 if loaded["manifest"] != preview["manifest"] or loaded.get("counts") != preview["counts"]:
                     raise ArchiveError("备份内容在预览后发生变化，请重新预览")
                 if self._get_preview(preview_id) is not preview:

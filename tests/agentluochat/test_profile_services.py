@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-import agentluo_lite.runtime.core as core_module
+import agentluo_lite.runtime.bootstrap as core_module
 from agentluo_lite.runtime.core import Core
 from agentluo_lite.infrastructure.models.client import ModelClient, ModelError
 from agentluo_lite.infrastructure.platform.paths import InstallPaths

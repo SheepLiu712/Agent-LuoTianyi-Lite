@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import agentluo_lite.runtime.core as core_module
+import agentluo_lite.application.migration as migration_module
 from agentluo_lite.runtime.core import CoreError
 from agentluo_lite.infrastructure.storage.archive import ArchiveError
 from tests.agentluochat.conftest import configure_one_key, make_core, wait_until
@@ -194,14 +195,14 @@ async def test_shutdown_waits_for_active_preview_worker(paths, backend, tmp_path
         backup = await core.backup(str(tmp_path / "preview-source.zip"))
         started = threading.Event()
         release = threading.Event()
-        original = core_module.inspect_lite_backup
+        original = migration_module.inspect_lite_backup
 
         def slow_inspect(path):
             started.set()
             assert release.wait(5)
             return original(Path(path))
 
-        monkeypatch.setattr(core_module, "inspect_lite_backup", slow_inspect)
+        monkeypatch.setattr(migration_module, "inspect_lite_backup", slow_inspect)
         preview_task = asyncio.create_task(core.preview_archive("lite", backup["path"]))
         await wait_until(started.is_set, timeout=3)
         shutdown_task = asyncio.create_task(core.shutdown())
@@ -364,14 +365,14 @@ async def test_shutdown_quiesces_chat_before_await_and_suppresses_late_segment(
     try:
         await configure_one_key(core)
         backup = await core.backup(str(tmp_path / "exit-barrier.zip"))
-        original_inspect = core_module.inspect_lite_backup
+        original_inspect = migration_module.inspect_lite_backup
 
         def slow_inspect(path):
             preview_started.set()
             assert release_preview.wait(5)
             return original_inspect(Path(path))
 
-        monkeypatch.setattr(core_module, "inspect_lite_backup", slow_inspect)
+        monkeypatch.setattr(migration_module, "inspect_lite_backup", slow_inspect)
         preview_task = asyncio.create_task(core.preview_archive("lite", backup["path"]))
         await wait_until(preview_started.is_set, timeout=3)
         original_stream = core.client.chat_stream
@@ -773,7 +774,7 @@ async def test_preview_ids_minimal_bounded_ttl_and_close_during_worker(
     core = make_core(paths, backend)
     started = threading.Event()
     release = threading.Event()
-    original_inspect = core_module.inspect_lite_backup
+    original_inspect = migration_module.inspect_lite_backup
     try:
         await configure_one_key(core)
         backup = await core.backup(str(tmp_path / "preview.zip"))
@@ -805,7 +806,7 @@ async def test_preview_ids_minimal_bounded_ttl_and_close_during_worker(
             assert release.wait(5)
             return original_inspect(Path(path))
 
-        monkeypatch.setattr(core_module, "inspect_lite_backup", slow_inspect)
+        monkeypatch.setattr(migration_module, "inspect_lite_backup", slow_inspect)
         inflight = asyncio.create_task(core.preview_archive("lite", backup["path"]))
         await wait_until(started.is_set, timeout=3)
         core.close_previews()
@@ -814,7 +815,7 @@ async def test_preview_ids_minimal_bounded_ttl_and_close_during_worker(
             await asyncio.wait_for(inflight, timeout=5)
         assert core._previews == {}
 
-        monkeypatch.setattr(core_module, "inspect_lite_backup", original_inspect)
+        monkeypatch.setattr(migration_module, "inspect_lite_backup", original_inspect)
         preview = await core.preview_archive("lite", backup["path"])
         assert preview["preview_id"] in core._previews
         result = await core.commit_archive(preview["preview_id"], confirm_replace=True)
