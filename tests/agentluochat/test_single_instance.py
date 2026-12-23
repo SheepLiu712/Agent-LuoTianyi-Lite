@@ -458,18 +458,36 @@ def test_main_passes_existing_test_bypass_flags_to_guard(
             pass
 
         def ensure(self):
-            raise OSError("停止于安装目录检查")
+            raise cli.PathError("停止于安装目录检查")
 
     monkeypatch.setattr(cli, "SingleInstanceGuard", FakeGuard)
     monkeypatch.setattr(cli, "InstallPaths", StopAfterPaths)
+    errors = []
+    monkeypatch.setattr(cli, "_show_directory_error", lambda path, exc: errors.append((path, str(exc))))
     result = cli.main(["--root", str(root), *flag_values])
     assert result == 1
     assert calls == [f"acquire:{expected_bypass}", "close"]
     err = capsys.readouterr().err
     if expected_bypass:
-        assert "安装目录" in err
+        assert errors == [(root.resolve(), "停止于安装目录检查")]
     else:
         assert "无法初始化单实例保护" in err
+
+
+@WINDOWS_ONLY
+def test_startup_shows_directory_error_without_console(tmp_path, monkeypatch):
+    # 同名文件阻止创建数据目录，复现早于日志和主窗口的启动失败。
+    root = tmp_path / "安装位置"
+    root.mkdir()
+    data = root / "data"
+    data.write_bytes(b"original")
+    dialogs = []
+    monkeypatch.setattr(cli.sys, "stderr", None)
+    monkeypatch.setattr(cli.ctypes.windll.user32, "MessageBoxW", lambda _, text, title, flags: dialogs.append(text))
+    assert cli.main(["--root", str(root)]) == 1
+    assert len(dialogs) == 1
+    assert str(data) in dialogs[0] and "可写位置" in dialogs[0] and "保留" in dialogs[0]
+    assert data.read_bytes() == b"original"
 
 
 @WINDOWS_ONLY

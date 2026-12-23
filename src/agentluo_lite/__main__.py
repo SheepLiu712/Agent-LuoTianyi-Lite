@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import logging
 import sys
 from pathlib import Path
 
-from agentluo_lite.infrastructure.platform.paths import InstallPaths, default_install_root
+from agentluo_lite.infrastructure.platform.paths import InstallPaths, PathError, default_install_root
 from agentluo_lite.runtime.single_instance import AcquireStatus, SingleInstanceError, SingleInstanceGuard
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,20 @@ def _shutdown_engine(engine) -> None:  # noqa: ANN001
     engine.wait()
 
 
+def _show_directory_error(root: Path, error: PathError) -> None:
+    # 此时日志和 Qt 均未初始化，Windows 无控制台发行包也必须能显示错误。
+    message = (
+        f"无法创建或写入数据目录：\n{root / 'data'}\n\n"
+        "请将整个程序文件夹复制到桌面等可写位置，再从新位置启动。"
+        "如果已有 data 文件夹，请一并保留，以免丢失聊天记录。\n\n"
+        f"系统提示：{error.__cause__ or error}"
+    )
+    if sys.platform == "win32":
+        ctypes.windll.user32.MessageBoxW(None, message, "AgentluoChat Lite 无法启动", 0x00000030)
+    elif sys.stderr is not None:
+        print(message, file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     root = (args.root or default_install_root()).expanduser().resolve()
@@ -161,8 +176,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         try:
             paths = InstallPaths(root).ensure()
-        except Exception as exc:  # noqa: BLE001
-            print(f"无法创建或写入安装目录：{exc}", file=sys.stderr)
+        except PathError as exc:
+            _show_directory_error(root, exc)
             return 1
         from agentluo_lite.desktop.logging_setup import setup_logging
 
