@@ -608,7 +608,6 @@ class MainWindow(QMainWindow):
         body = str(event.get("body") or "")
         if self.tray is not None and not self.isVisible():
             self.tray.showMessage(title, body, QSystemTrayIcon.MessageIcon.Information, 4000)
-        self.set_status(f"{title}：{body}")
 
     def _ev_settings_updated(self, event: dict[str, Any]) -> None:
         if self.boot:
@@ -643,13 +642,9 @@ class MainWindow(QMainWindow):
         self.set_status("私密日记生成失败：" + str(event.get("error") or "未知原因"))
 
     def _ev_profile_changed(self, event: dict[str, Any]) -> None:
-        self.set_status("档案已切换。")
         if self.moments_dialog is not None:
             self.moments_dialog.hide()
         self._reload_all()
-
-    def _ev_maintenance_updated(self, event: dict[str, Any]) -> None:
-        self.set_status("近期上下文摘要或用户画像已更新。")
 
     def _ev_cache_cleared(self, event: dict[str, Any]) -> None:
         for view in self.history.views():
@@ -657,7 +652,6 @@ class MainWindow(QMainWindow):
                 updated = {**view, "replay_path": ""}
                 self._touch_history_message(updated)
                 self.history.upsert(updated, scroll=False)
-        self.set_status("朗读缓存已清理。")
         if self.settings_dialog is not None:
             self.settings_dialog.refresh_cache()
 
@@ -746,8 +740,8 @@ class MainWindow(QMainWindow):
         self._apply_memory_authoritative(state)
 
     def _ev_dynamics_checked(self, event: dict[str, Any]) -> None:
-        if event.get("replied") or event.get("failed"):
-            self.set_status(f"动态检查完成：回复 {event.get('replied', 0)}，不回应 {event.get('ignored', 0)}，失败 {event.get('failed', 0)}。")
+        if event.get("failed"):
+            self.set_status(f"有 {event['failed']} 条动态处理失败。")
 
     # ================================================================== 音频/口型/歌词
     def _on_audio_finished(self, play_id: str, status: str) -> None:
@@ -817,13 +811,7 @@ class MainWindow(QMainWindow):
         if (self.current_play_event or {}).get("kind") in {"say", "sing"} and self.audio.current_play_id:
             return  # 正式发声时仅保留触摸圆环
 
-        def done(payload: dict[str, Any]) -> None:
-            if payload and payload.get("ok"):
-                value = payload.get("value") or {}
-                if not value.get("sound"):
-                    self.set_status("天依听到了你的触摸（当前不出声）。")
-
-        self.call("touch", (area,), {}, done)
+        self.call("touch", (area,), {})
 
     # ================================================================== 聊天输入
     def _on_typing(self) -> None:
@@ -898,7 +886,6 @@ class MainWindow(QMainWindow):
         self._history_request_seq += 1
         token = self._history_request_seq
         epoch = self._profile_epoch
-        self.set_status("正在加载更早的本地历史…")
 
         def done(payload: dict[str, Any]) -> None:
             if self._quitting or epoch != self._profile_epoch or token != self._history_request_seq:
@@ -910,7 +897,6 @@ class MainWindow(QMainWindow):
             older = list(value.get("messages") or [])
             merged = merge_older_messages(self.history.views(), older)
             self.history.apply_snapshot(merged, has_more=bool(value.get("has_more")), keep_anchor=True)
-            self.set_status(f"已加载更早的本地历史（当前 {len(merged)} 条）。")
 
         self.call("history_page", (int(oldest_seq), 60), {}, done)
 
@@ -926,7 +912,6 @@ class MainWindow(QMainWindow):
         epoch = self._profile_epoch
         start_touch = self._history_touch_seq
         limit = max(60, min(200, self.history.count()))
-        self.set_status("正在从本机重新读取历史…（不调用模型，不影响当前播放与输入草稿）")
 
         def done(payload: dict[str, Any]) -> None:
             if self._quitting or epoch != self._profile_epoch or token != self._history_request_seq:
@@ -940,7 +925,6 @@ class MainWindow(QMainWindow):
                 self.history.views(), snapshot, touched=self._history_touched, start_token=start_touch
             )
             self.history.apply_snapshot(merged, has_more=bool(value.get("has_more")))
-            self.set_status(f"已从本机刷新历史记录（{len(merged)} 条）；当前播放与输入草稿未受影响。")
 
         self.call("history_page", (None, limit), {}, done)
 
@@ -1079,7 +1063,6 @@ class MainWindow(QMainWindow):
         self.hide()
         event.ignore()
         self.call("set_window_state", ("tray",), {}, lambda payload: None)
-        self.set_status("已驻留托盘并静音；可通过托盘菜单返回或退出。")
 
     def show_main(self) -> None:
         if self._quitting:

@@ -57,8 +57,19 @@ class SettingsActions:
         await self.events.emit("settings.updated", settings=self.view())
         await self.events.emit("models.updated", models=self.config.status())
 
-    async def save_one_key(self, api_key: str, workspace_id: str | None = None) -> dict[str, Any]:
+    async def save_one_key(
+        self, api_key: str, workspace_id: str | None = None, *, activate: bool = False,
+    ) -> dict[str, Any]:
         self.config.save_one_key(api_key, workspace_id)
+        # 仅在六类配置和密钥保存成功、用户已明确确认外发后打开功能。
+        if activate:
+            voice = bool(self.config.endpoint("tts").ready)
+            self.config.settings.update({
+                "ui": {"proactive_enabled": True},
+                "memory": {"recall_enabled": True},
+                "tts": {"auto_read": voice, "enrollment": voice, "consent": voice},
+            })
+            self.on_proactive(True)
         await self.emit_models()
         return self.config.status()
 

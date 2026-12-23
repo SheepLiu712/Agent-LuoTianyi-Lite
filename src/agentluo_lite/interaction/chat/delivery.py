@@ -6,7 +6,7 @@ import logging
 import uuid
 import wave
 from contextlib import aclosing
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -80,9 +80,8 @@ class SegmentDelivery:
     def _sound_suppressed(self, rt: ActiveRound) -> bool:
         return rt.sound_stopped or self.in_tray() or self.exiting()
 
-    async def deliver_say(self, rt: ActiveRound, draft: ReplyDraft) -> None:
-        timing = TtsTiming(segment=rt.segment_index + 1)
-        row = await self._present_segment(
+    async def _present_say(self, rt: ActiveRound, draft: ReplyDraft) -> dict[str, Any] | None:
+        return await self._present_segment(
             rt,
             kind="text",
             content=draft.content,
@@ -92,9 +91,59 @@ class SegmentDelivery:
             expression_id=self.expression_map.get(draft.expression, "normal"),
             notify_body=draft.content[:80],
         )
-        if row is None:
+
+    async def deliver_say(self, rt: ActiveRound, draft: ReplyDraft) -> None:
+        if rt.cancelled or self.exiting():
             return
-        await self._maybe_speak(rt, row, draft.sound_content, draft.tone, timing)
+        timing = TtsTiming(segment=rt.segment_index + 1)
+        allowed = not self._sound_suppressed(rt) and self.config.auto_read() and self.config.tts_consent()
+        endpoint = self.config.endpoint("tts") if allowed else None
+        sound = build_sound_content(draft.sound_content) if endpoint and endpoint.ready else ""
+        if not sound.strip() or endpoint is None:
+            await self._present_say(rt, draft)
+            return
+        if endpoint.model == FLASH_MODEL:
+            await self._deliver_flash(rt, draft, sound, endpoint, timing)
+            return
+        row = await self._present_say(rt, draft)
+        if row and not self._sound_suppressed(rt):
+            await self._speak_file(rt, row, sound, draft.tone, endpoint, timing)
+
+    async def _deliver_flash(
+        self, rt: ActiveRound, draft: ReplyDraft, text: str, endpoint: Endpoint, timing: TtsTiming,
+    ) -> None:
+        # 首包前仍是可取消的草稿。停止声音应交付文字，输入打断或退出则丢弃草稿。
+        async with aclosing(self.client.stream_tts(text, endpoint)) as chunks:
+            rt.synth_task = asyncio.create_task(anext(chunks))
+            try:
+                first = await rt.synth_task
+            except asyncio.CancelledError:
+                if not rt.sound_stopped:
+                    raise
+                await self._present_say(rt, draft)
+                return
+            except Exception as exc:
+                row = await self._present_say(rt, draft)
+                if row:
+                    await self._tts_error(rt, row["id"], exc)
+                return
+            finally:
+                rt.synth_task = None
+
+            timing.mark("first_pcm", timing.origin)
+            row = await self._present_say(rt, draft)
+            if row is None or self._sound_suppressed(rt):
+                return
+            rt.synth_task = asyncio.create_task(self._stream_audio(rt, row, first, chunks, timing))
+            try:
+                await rt.synth_task
+            except asyncio.CancelledError:
+                if not rt.sound_stopped:
+                    raise
+            except Exception as exc:
+                await self._tts_error(rt, row["id"], exc)
+            finally:
+                rt.synth_task = None
 
     async def deliver_sing(self, rt: ActiveRound, selection: SingingSelection) -> None:
         content = f"♪《{selection.title}》· {selection.segment_name}"
@@ -172,50 +221,35 @@ class SegmentDelivery:
         elif status == "failed":
             await self.events.emit("playback.error", message_id=message_id, error=error_text)
 
-    async def _maybe_speak(
-        self, rt: ActiveRound, row: dict[str, Any], sound_text: str, tone: str, timing: TtsTiming,
+    async def _tts_error(self, rt: ActiveRound, message_id: str, exc: Exception) -> None:
+        if self._sound_suppressed(rt):
+            return
+        message = str(exc)[:160] if isinstance(exc, ModelError) else f"语音合成失败（{type(exc).__name__}）"
+        log.info("TTS 失败：%s", message)
+        await self.events.emit("tts.error", message_id=message_id, error=message)
+
+    async def _speak_file(
+        self, rt: ActiveRound, row: dict[str, Any], sound: str, tone: str, endpoint: Endpoint, timing: TtsTiming,
     ) -> None:
-        allowed = not self._sound_suppressed(rt) and self.config.auto_read() and self.config.tts_consent()
-        if not allowed:
-            return
-        endpoint = self.config.endpoint("tts")
-        if not endpoint.ready:
-            return
-        sound = build_sound_content(sound_text)
-        if not sound.strip():
-            return
         message_id = row["id"]
-        tts_cfg = endpoint.extra or {}
-        streaming = endpoint.model == FLASH_MODEL
-        out_format = "wav" if streaming else str(tts_cfg.get("format") or "wav")
+        out_format = str((endpoint.extra or {}).get("format") or "wav")
         cache_path = self.tts_cache_dir / f"{message_id}.{out_format}"
         try:
             if cache_path.is_file() and cache_path.stat().st_size > 0:
                 timing.mark("cache_hit", timing.origin)
                 audio_path = cache_path
             else:
-                if streaming:
-                    job = self._stream_audio(rt, row, sound, cache_path, endpoint, timing)
-                else:
-                    job = self._synthesize_audio(sound, tone, cache_path, endpoint, timing)
-                rt.synth_task = asyncio.create_task(job)
+                rt.synth_task = asyncio.create_task(self._synthesize_audio(sound, tone, cache_path, endpoint, timing))
                 try:
                     audio_path = await rt.synth_task
-                    if streaming:
-                        return
                 except asyncio.CancelledError:
-                    rt.synth_task = None
                     if self._sound_suppressed(rt):
                         return
                     raise
                 finally:
                     rt.synth_task = None
-        except Exception as exc:  # noqa: BLE001
-            if self._sound_suppressed(rt):
-                return
-            message = str(exc)[:160] if isinstance(exc, ModelError) else f"语音合成失败（{type(exc).__name__}）"
-            log.info("TTS 失败：%s", message)
-            await self.events.emit("tts.error", message_id=message_id, error=message)
+        except Exception as exc:
+            await self._tts_error(rt, message_id, exc)
             return
         await self.events.emit("message.updated", message=self.message_view(row))
         if self._sound_suppressed(rt):
@@ -233,39 +267,35 @@ class SegmentDelivery:
         )
 
     async def _stream_audio(
-        self, rt: ActiveRound, row: dict[str, Any], text: str, path: Path, endpoint: Endpoint, timing: TtsTiming,
+        self, rt: ActiveRound, row: dict[str, Any], first: bytes, chunks: AsyncIterator[bytes], timing: TtsTiming,
     ) -> None:
-        async with aclosing(self.client.stream_tts(text, endpoint)) as chunks:
-            first = await anext(chunks)
-            timing.mark("first_pcm", timing.origin)
-            if self._sound_suppressed(rt):
-                return
+        path = self.tts_cache_dir / f"{row['id']}.wav"
 
-            async def deliver(play_id: str) -> None:
-                tmp = path.with_suffix(".wav.tmp")
-                try:
-                    with wave.open(str(tmp), "wb") as wav:
-                        wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", ""))
-                        wav.writeframesraw(first)
-                        await self.events.emit("play_pcm", play_id=play_id, pcm=first)
-                        async for pcm in chunks:
-                            if self._sound_suppressed(rt):
-                                return
-                            wav.writeframesraw(pcm)
-                            await self.events.emit("play_pcm", play_id=play_id, pcm=pcm)
-                    if self._sound_suppressed(rt):
-                        return
-                    tmp.replace(path)
-                finally:
-                    tmp.unlink(missing_ok=True)
-                timing.mark("stream_complete", timing.origin)
-                await self.events.emit("play_pcm", play_id=play_id, pcm=b"")
-                await self.events.emit("message.updated", message=self.message_view(row))
+        async def deliver(play_id: str) -> None:
+            tmp = path.with_suffix(".wav.tmp")
+            try:
+                with wave.open(str(tmp), "wb") as wav:
+                    wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", ""))
+                    wav.writeframesraw(first)
+                    await self.events.emit("play_pcm", play_id=play_id, pcm=first)
+                    async for pcm in chunks:
+                        if self._sound_suppressed(rt):
+                            return
+                        wav.writeframesraw(pcm)
+                        await self.events.emit("play_pcm", play_id=play_id, pcm=pcm)
+                if self._sound_suppressed(rt):
+                    return
+                tmp.replace(path)
+            finally:
+                tmp.unlink(missing_ok=True)
+            timing.mark("stream_complete", timing.origin)
+            await self.events.emit("play_pcm", play_id=play_id, pcm=b"")
+            await self.events.emit("message.updated", message=self.message_view(row))
 
-            await self._play(
-                rt, message_id=row["id"], kind="say", audio_path="", duration_ms=0, lines=[],
-                expression=row.get("expression"), error_text="语音播放失败", timing=timing, stream=deliver,
-            )
+        await self._play(
+            rt, message_id=row["id"], kind="say", audio_path="", duration_ms=0, lines=[],
+            expression=row.get("expression"), error_text="语音播放失败", timing=timing, stream=deliver,
+        )
 
     async def _synthesize_audio(
         self, text: str, tone: str, cache_path: Path, endpoint: Endpoint, timing: TtsTiming,

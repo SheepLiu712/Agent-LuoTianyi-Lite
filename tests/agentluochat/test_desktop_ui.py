@@ -742,11 +742,16 @@ def test_models_registry_controls_and_payload_rules(window_factory, qt_app, monk
     # 一键配置同样清理密钥输入
     settings.one_mode.click()
     settings.one_key.setText("sk-one")
+    monkeypatch.setattr(settings_module.QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No))
+    settings.save_one.click()
+    assert not engine.pending("save_one_key")
     monkeypatch.setattr(settings_module.QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
     settings._save_one_key()
     _pump(qt_app)
     one_call = engine.take("save_one_key")
     assert one_call["args"] == ("sk-one", "ws-demo")
+    assert one_call["kwargs"] == {"activate": True}
+    assert not settings.save_one.isEnabled()
     engine.respond(one_call, value=None)
     _pump(qt_app)
     assert settings.one_key.text() == ""
@@ -1329,6 +1334,32 @@ def test_close_choice_can_switch_back_to_tray(window_factory, qt_app):
     assert window.isVisible()
 
 
+def test_tray_and_background_updates_do_not_overwrite_toolbar(window_factory, qt_app):
+    from unittest.mock import Mock
+
+    window, engine = window_factory(show=True)
+    window.tray = Mock()
+    window._tray_hint_shown = True
+    window.close()
+    _pump(qt_app)
+    assert not window.status_label.text()
+    engine.event_received.emit({"type": "tray_notify", "title": "洛天依", "body": "你好呀"})
+    _pump(qt_app)
+    window.tray.showMessage.assert_called_once()
+    window.show_main()
+    assert not window.status_label.text() and not window.status_label.toolTip()
+    engine.event_received.emit({"type": "dynamics.checked", "failed": 1})
+    _pump(qt_app)
+    error = window.status_label.text()
+    assert "失败" in error
+    engine.event_received.emit({"type": "maintenance.updated"})
+    engine.event_received.emit({"type": "dynamics.checked", "replied": 1})
+    window._on_touch("head")
+    engine.respond(engine.take("touch"), value={"sound": False})
+    _pump(qt_app)
+    assert window.status_label.text() == error
+
+
 def test_hidden_tray_profile_switch_mutes_new_core_and_foreground_resets(window_factory, qt_app) -> None:
     from PySide6.QtGui import QCloseEvent
 
@@ -1819,3 +1850,26 @@ def test_settings_modes_help_and_separate_cache_tab(window_factory, qt_app):
     buttons[0].click()
     _pump(qt_app)
     assert qt_app.activeModalWidget() is None
+
+
+def test_replay_button_keeps_wrapped_reply_visible(qt_app):
+    from agentluo_lite.desktop.widgets import HistoryList
+
+    history = HistoryList()
+    history.resize(500, 400)
+    history.show()
+    view = dict(id="reply", role="assistant", kind="text", content="说到吃什么，天依第一个想到的就是小笼包！")
+    try:
+        for path in ("", "speech.wav", ""):
+            history.upsert(dict(view, replay_path=path))
+            for _ in range(4):
+                qt_app.processEvents()
+            bubble = history._widgets["reply"]
+            label = bubble._bubble.findChild(QLabel)
+            assert bubble.play.isVisible() == bool(path)
+            assert label.text() == view["content"]
+            assert label.heightForWidth(label.width()) > label.fontMetrics().height()
+            assert label.height() >= label.heightForWidth(label.width())
+    finally:
+        history.close()
+        history.deleteLater()

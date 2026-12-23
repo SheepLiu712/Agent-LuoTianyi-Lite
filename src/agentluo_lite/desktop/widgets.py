@@ -158,6 +158,8 @@ class MessageBubble(QWidget):
         limit = max(120, int(self.width() * 0.6))
         width = 50
         for label in self._bubble.findChildren(QLabel):
+            # 已显示的气泡重建内容时，Qt 默认延迟显示新标签，隐藏项不参与换行高度计算。
+            label.show()
             label.ensurePolished()
             if label.text():
                 fm = label.fontMetrics()

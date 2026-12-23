@@ -391,7 +391,7 @@ async def test_index_build_freezes_embedding_endpoint_across_batches(paths, back
         started = await core.start_build_index()
         assert started["started"] is True
         await _wait_index_done(core)
-        assert len(calls) == 2 and calls[0]["count"] == 16 and calls[1]["count"] == 1
+        assert [call["count"] for call in calls] == [10, 7]
         assert all(call["endpoint"] == old_model["model"] for call in calls)
         embed_requests = [r for r in backend.requests if r["url"].endswith("/embeddings")]
         assert embed_requests and all(r["body"]["model"] == old_model["model"] for r in embed_requests)
@@ -473,5 +473,49 @@ async def test_index_corruption_detected_and_excluded_from_round(paths, backend)
         # 清理索引相关元数据后被视为未建立
         meta_file.unlink()
         assert (await core.memory_status())["state"] == "unbuilt"
+    finally:
+        await core.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspace", ["ws-test", ""])
+async def test_confirmed_onekey_initializes_and_reuses_index_and_voice(paths, backend, monkeypatch, workspace):
+    core = make_core(paths, backend)
+    original = core.client._request_json
+    registrations = []
+
+    async def request(ep, url, payload, **kwargs):
+        if ep.purpose == "tts":
+            registrations.append(url)
+            return {"output": {"voice_id": "test-lively"}}
+        return await original(ep, url, payload, **kwargs)
+
+    monkeypatch.setattr(core.client, "_request_json", request)
+    try:
+        await core.set_proactive(False)
+        await core.set_auto_read(False)
+        for n in range(13):
+            backend.embed_vectors[f"第{n}个薄荷青的星星。"] = [1.0] * 1024
+            await core.memory.write_item(
+                kind="chat", source_type="manual", source_id=str(n), content=f"第{n}个薄荷青的星星。"
+            )
+        await core.save_one_key("sk-test", workspace, activate=True)
+        assert core.config.proactive_enabled()
+        assert core.config.auto_read() == core.config.tts_consent() == bool(workspace)
+        assert core.config.endpoint("image").ready
+        assert core.config.endpoint("tts").ready == bool(workspace)
+        await wait_until(lambda: core._index_task.done(), timeout=30)
+        status = await core.memory_status()
+        assert status["state"] == "ready" and status["indexed_chunks"] == 13
+        batches = [r["body"]["input"] for r in backend.requests if r["url"].endswith("/embeddings")]
+        assert sum(map(len, batches)) == 13 and max(map(len, batches)) <= 10
+        task = core._index_task
+        count = len(backend.requests)
+        await core.save_one_key("sk-test", workspace, activate=True)
+        assert core._index_task is task and len(backend.requests) == count
+        assert len(registrations) == int(bool(workspace))
+        backend.embed_vectors["薄荷青"] = [1.0] * 1024
+        recall = await core.memory.recall("薄荷青")
+        assert recall.available and recall.items
     finally:
         await core.shutdown()

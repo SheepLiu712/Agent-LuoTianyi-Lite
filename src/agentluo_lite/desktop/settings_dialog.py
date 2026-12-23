@@ -195,24 +195,45 @@ class SettingsDialog(QDialog):
             else:
                 QMessageBox.warning(self, "缺少密钥", "请先输入百炼 API Key。")
             return
-        answer = QMessageBox.question(
-            self, "覆盖六类模型配置",
-            "一键配置会按默认模型覆盖六类用途的服务地址和模型名称，并让六类用途共用这把密钥。\n"
-            "已保存的旧验证状态会被清空；密钥仅加密保存在本机。确定继续吗？",
-        )
-        if answer != QMessageBox.StandardButton.Yes:
+        if not self.save_one.isEnabled():
             return
+        if memory_live(self.host.memory_state or {}):
+            QMessageBox.information(self, "索引正在建立", "请等待完成或取消后再使用 OneKey。")
+            return
+        epoch = self._callback_epoch
+        counts = (self.host.memory_state or {}).get("counts") or {}
+        voice = (
+            "自动朗读会发送台词，优先复用活泼音色。没有可用绑定时会上传随包独白，在百炼创建并保留音色。"
+            if ws else "未填写业务空间编号，本次不开启语音朗读。"
+        )
+        answer = QMessageBox.question(
+            self, "确认一键启用",
+            "将用同一把百炼密钥覆盖六项模型配置，清空验证状态，开启图片理解、主动发言和长期回忆。密钥加密保存在本机。\n\n"
+            "聊天、图片和选入的记忆将按需发送到百炼。"
+            f"当前档案有 {counts.get('items', 0)} 条个人记忆。若无有效索引，会在后台发送个人记忆和建立期间新增的内容进行向量化。"
+            "检索时会发送查询和候选记忆进行重排。\n\n"
+            f"{voice}\n\n初始化和后续调用都可能计费，驻留托盘时也可能调用。确定启用吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes or epoch != self._callback_epoch or not self._profile_ready():
+            return
+        self.save_one.setEnabled(False)
+        self.save_one.setText("正在启用…")
 
         def done(payload):
+            if epoch != self._callback_epoch:
+                return
+            self.save_one.setEnabled(True)
+            self.save_one.setText("一键启用")
             if payload and payload.get("ok"):
                 self.one_key.clear()
                 for row in self._model_rows.values():
                     row["key"].clear()
-                self._status("一键配置已保存。保存不等于验证通过，请在需要时逐项验证（会产生真实调用）。")
+                self._refresh_behaviour()
             else:
-                self._error("保存失败", payload)
+                self._error("一键配置未完成", payload)
 
-        self.host.call("save_one_key", (key, ws), {}, done)
+        self.host.call("save_one_key", (key, ws), {"activate": True}, done)
 
     def _row_payload(self, purpose: str) -> dict[str, Any]:
         spec = purpose_spec(purpose)
@@ -471,6 +492,8 @@ class SettingsDialog(QDialog):
         self.one_key.clear()
         self.one_workspace.clear()
         self.tts_workspace.clear()
+        self.save_one.setEnabled(True)
+        self.save_one.setText("一键启用")
         self._callback_epoch += 1
         self._memory_action_seq += 1
         if self.memory_dialog is not None:
