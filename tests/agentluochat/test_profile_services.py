@@ -3,12 +3,12 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from agentluo_lite import core as core_module
-from agentluo_lite.core import Core
-from agentluo_lite.model_client import ModelClient, ModelError
-from agentluo_lite.paths import InstallPaths
-from agentluo_lite.secrets import SecretStore
-from agentluo_lite.settings import ModelConfigService, SettingsStore
+import agentluo_lite.runtime.core as core_module
+from agentluo_lite.runtime.core import Core
+from agentluo_lite.infrastructure.models.client import ModelClient, ModelError
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
+from agentluo_lite.infrastructure.platform.secrets import SecretStore
+from agentluo_lite.infrastructure.models.config import ModelConfigService, SettingsStore
 from tests.agentluochat.conftest import FakeBackend
 
 

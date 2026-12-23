@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from agentluo_lite.storage.archive import ArchiveError, inspect_upstream_v2
+from agentluo_lite.infrastructure.storage.archive import ArchiveError, inspect_upstream_v2
 from tests.agentluochat.test_archive import make_v2_payload, package_v2
 
 

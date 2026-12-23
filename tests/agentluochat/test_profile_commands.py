@@ -4,8 +4,8 @@ import asyncio
 
 import pytest
 
-from agentluo_lite import chat as chat_module
-from agentluo_lite.core import CoreError
+import agentluo_lite.interaction.chat.service as chat_module
+from agentluo_lite.runtime.core import CoreError
 from tests.agentluochat.conftest import (
     AutoPlayback,
     configure_one_key,

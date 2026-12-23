@@ -11,8 +11,8 @@ from typing import Any
 
 from PySide6.QtCore import QThread, Signal
 
-from ..core import Core
-from ..paths import InstallPaths
+from agentluo_lite.runtime.core import Core
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
 
 log = logging.getLogger(__name__)
 

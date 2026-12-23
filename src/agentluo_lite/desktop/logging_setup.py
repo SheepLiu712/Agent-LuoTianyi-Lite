@@ -7,7 +7,7 @@ import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from ..redaction import redact
+from agentluo_lite.infrastructure.redaction import redact
 
 
 class RedactFilter(logging.Filter):

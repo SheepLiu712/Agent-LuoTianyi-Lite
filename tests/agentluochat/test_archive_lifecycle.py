@@ -12,10 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite import chat as chat_module
-from agentluo_lite import core as core_module
-from agentluo_lite.core import CoreError
-from agentluo_lite.storage.archive import ArchiveError
+import agentluo_lite.interaction.chat.service as chat_module
+import agentluo_lite.runtime.core as core_module
+from agentluo_lite.runtime.core import CoreError
+from agentluo_lite.infrastructure.storage.archive import ArchiveError
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until
 
 BEIJING = timezone(timedelta(hours=8))

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .styles import TOOL_BUTTON_STYLE
+from agentluo_lite.desktop.styles import TOOL_BUTTON_STYLE
 
 log = logging.getLogger(__name__)
 

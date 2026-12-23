@@ -22,7 +22,7 @@ from PIL import Image, ImageOps  # noqa: E402
 from PySide6.QtCore import QObject, QPoint, Qt, Signal  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QWidget  # noqa: E402
 
-from agentluo_lite.avatar_crop import MAX_AVATAR_BYTES, render_avatar_crop  # noqa: E402
+from agentluo_lite.application.profile.avatar_crop import MAX_AVATAR_BYTES, render_avatar_crop  # noqa: E402
 from agentluo_lite.desktop import main_window as main_window_module  # noqa: E402
 from agentluo_lite.desktop import settings_dialog as settings_module  # noqa: E402
 from agentluo_lite.desktop.avatar_crop_dialog import (  # noqa: E402
@@ -32,7 +32,7 @@ from agentluo_lite.desktop.avatar_crop_dialog import (  # noqa: E402
 )
 from agentluo_lite.desktop.main_window import MainWindow  # noqa: E402
 from agentluo_lite.desktop.settings_dialog import SettingsDialog  # noqa: E402
-from agentluo_lite.model_registry import (  # noqa: E402
+from agentluo_lite.infrastructure.models.registry import (  # noqa: E402
     PURPOSES,
     canonical_url,
     provider_descriptors,
@@ -1511,10 +1511,10 @@ sys.path.insert(0, str(ROOT))
 import httpx
 
 import tests.agentluochat.test_desktop_ui as dui
-from agentluo_lite.core import Core
+from agentluo_lite.runtime.core import Core
 from agentluo_lite.desktop import main_window as mw
-from agentluo_lite.paths import InstallPaths
-from agentluo_lite.single_instance import Win32Windows, install_identity
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
+from agentluo_lite.runtime.single_instance import Win32Windows, install_identity
 from tests.agentluochat.conftest import FakeBackend
 
 tmp = Path(os.environ["LITE_PROBE_TMP"])

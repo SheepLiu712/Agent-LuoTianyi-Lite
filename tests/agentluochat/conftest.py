@@ -18,8 +18,8 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from agentluo_lite.core import Core  # noqa: E402
-from agentluo_lite.paths import InstallPaths  # noqa: E402
+from agentluo_lite.runtime.core import Core  # noqa: E402
+from agentluo_lite.infrastructure.platform.paths import InstallPaths  # noqa: E402
 
 
 def wav_bytes(ms: int = 120, rate: int = 16000) -> bytes:

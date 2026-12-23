@@ -13,11 +13,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE, TITLE_STYLE
-from .widgets import AvatarBadge, ImagePreviewDialog
+from agentluo_lite.desktop.styles import DIALOG_STYLE, PRIMARY_BUTTON_STYLE, TITLE_STYLE
+from agentluo_lite.desktop.widgets import AvatarBadge, ImagePreviewDialog
 
 if TYPE_CHECKING:
-    from .main_window import MainWindow
+    from agentluo_lite.desktop.main_window import MainWindow
 
 
 REPLY_STATUS = {

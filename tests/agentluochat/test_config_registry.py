@@ -9,11 +9,12 @@ from typing import Any
 import httpx
 import pytest
 
-from agentluo_lite import model_registry, settings as settings_module
-from agentluo_lite.model_client import ModelClient
-from agentluo_lite.paths import InstallPaths
-from agentluo_lite.secrets import SecretError, SecretStore
-from agentluo_lite.settings import (
+import agentluo_lite.infrastructure.models.registry as model_registry
+import agentluo_lite.infrastructure.models.config as settings_module
+from agentluo_lite.infrastructure.models.client import ModelClient
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
+from agentluo_lite.infrastructure.platform.secrets import SecretError, SecretStore
+from agentluo_lite.infrastructure.models.config import (
     DASHSCOPE_COMPAT,
     DASHSCOPE_RERANK,
     DEFAULT_MODELS,
@@ -25,7 +26,7 @@ from agentluo_lite.settings import (
     bailian_endpoints,
     build_default_settings,
 )
-from agentluo_lite.settings_schema import (
+from agentluo_lite.infrastructure.storage.settings_schema import (
     SettingsValidationError,
     reference_audio_stems,
     validate_settings,

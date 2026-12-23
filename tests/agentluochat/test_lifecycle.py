@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite import core as core_module
-from agentluo_lite.core import CoreError
-from agentluo_lite.storage.archive import ArchiveError
+import agentluo_lite.runtime.core as core_module
+from agentluo_lite.runtime.core import CoreError
+from agentluo_lite.infrastructure.storage.archive import ArchiveError
 from tests.agentluochat.conftest import configure_one_key, make_core, wait_until
 
 
@@ -259,7 +259,7 @@ async def test_shutdown_waits_for_memory_write_worker_before_closing_db(paths, b
 
 @pytest.mark.asyncio
 async def test_wait_future_settled_distinguishes_child_and_caller_cancel() -> None:
-    from agentluo_lite.lifecycle import wait_future_settled
+    from agentluo_lite.infrastructure.lifecycle import wait_future_settled
 
     child_started = asyncio.Event()
     child_finished = asyncio.Event()

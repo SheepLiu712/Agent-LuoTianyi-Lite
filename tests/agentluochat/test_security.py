@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite import chat as chat_module
-from agentluo_lite.core import CoreError
+import agentluo_lite.interaction.chat.service as chat_module
+from agentluo_lite.runtime.core import CoreError
 from agentluo_lite.desktop.logging_setup import RedactingFormatter
-from agentluo_lite.model_client import ModelError
-from agentluo_lite.storage.archive import (
+from agentluo_lite.infrastructure.models.client import ModelError
+from agentluo_lite.infrastructure.storage.archive import (
     ArchiveError,
     CHAT_SCHEMA_VERSION,
     LITE_BACKUP_FORMAT,

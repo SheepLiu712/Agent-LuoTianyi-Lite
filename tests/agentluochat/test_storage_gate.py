@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from agentluo_lite.paths import ProfilePaths
-from agentluo_lite.storage import archive as archive_module
-from agentluo_lite.storage import archive_support
-from agentluo_lite.storage.archive import (
+from agentluo_lite.infrastructure.platform.paths import ProfilePaths
+from agentluo_lite.infrastructure.storage import archive as archive_module
+from agentluo_lite.infrastructure.storage import archive_support
+from agentluo_lite.infrastructure.storage.archive import (
     ArchiveError,
     inspect_lite_backup,
     inspect_upstream_v2,
@@ -19,9 +19,9 @@ from agentluo_lite.storage.archive import (
     restore_lite_backup_into_profile,
     snapshot_lite_backup,
 )
-from agentluo_lite.storage.chat_db import ChatDB
-from agentluo_lite.storage.memory_db import MemoryConflictError, MemoryDB
-from agentluo_lite.storage.upstream_import import _import_calls, import_upstream_into_profile
+from agentluo_lite.infrastructure.storage.chat_db import ChatDB
+from agentluo_lite.infrastructure.storage.memory_db import MemoryConflictError, MemoryDB
+from agentluo_lite.infrastructure.storage.upstream_import import _import_calls, import_upstream_into_profile
 from tests.agentluochat.test_archive import make_v2_payload, package_v2
 from tests.agentluochat.test_storage import _make_v1_chat_db
 

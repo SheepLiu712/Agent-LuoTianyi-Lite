@@ -14,11 +14,11 @@ import pytest
 from PySide6.QtCore import Qt
 
 from agentluo_lite import __main__ as cli
-from agentluo_lite.core import Core
+from agentluo_lite.runtime.core import Core
 from agentluo_lite.desktop import engine as engine_module
 from agentluo_lite.desktop.engine import EngineThread
-from agentluo_lite.paths import InstallPaths
-from agentluo_lite.single_instance import AcquireStatus
+from agentluo_lite.infrastructure.platform.paths import InstallPaths
+from agentluo_lite.runtime.single_instance import AcquireStatus
 from tests.agentluochat.conftest import configure_one_key
 
 BEIJING_TZ = timezone(timedelta(hours=8))

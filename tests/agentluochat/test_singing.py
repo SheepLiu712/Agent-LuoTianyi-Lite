@@ -83,7 +83,7 @@ async def test_missing_pack_is_honest_and_never_learns(paths, backend) -> None:
 
 @pytest.mark.asyncio
 async def test_singing_catalog_question_and_explicit_song_flow(paths, backend, monkeypatch) -> None:
-    from agentluo_lite import chat as chat_module
+    import agentluo_lite.interaction.chat.service as chat_module
 
     monkeypatch.setattr(chat_module, "WAIT_AFTER_INPUT", 0.05)
     _write_pack(paths.resources)
@@ -206,7 +206,7 @@ def test_build_song_pack_tool(tmp_path) -> None:
     knowledge = json.loads((out / "knowledge.json").read_text(encoding="utf-8"))
     assert knowledge[0]["name"] == "星星测试" and knowledge[0]["intro"] == "测试简介"
     # 工具为只读运行时提供符合契约的产物
-    from agentluo_lite.singing import SingingService
+    from agentluo_lite.character.skills.singing import SingingService
 
     class _Dummy:
         pass

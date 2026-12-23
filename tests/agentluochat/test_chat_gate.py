@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from agentluo_lite import chat as chat_module
-from agentluo_lite.storage.media import MediaError
+import agentluo_lite.interaction.chat.service as chat_module
+from agentluo_lite.infrastructure.storage.media import MediaError
 from tests.agentluochat.conftest import AutoPlayback, configure_one_key, make_core, wait_until
 
 
