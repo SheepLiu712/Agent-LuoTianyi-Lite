@@ -8,7 +8,7 @@ from typing import Any
 from ..memory import split_content, tokenize
 from ..paths import ProfilePaths, write_json_atomic
 from ..timeutil import now_iso
-from .archive_support import ArchiveError, _guess_ext, _load_meta, _normalize_ts, _parse_materials, _pref
+from .archive_support import ArchiveError, _guess_ext, _load_meta, _normalize_ts, _parse_materials, import_preferences
 from .chat_db import ChatDB
 from .memory_db import MemoryDB
 from .upstream_archive import _PERSONAL, _validate_call_metadata, _validate_call_session_fields
@@ -23,13 +23,7 @@ def _build_import_settings(data: dict[str, Any], base_settings: dict[str, Any]) 
     settings = json.loads(json.dumps(base_settings, ensure_ascii=False))
     settings["verification"] = {}
     # 原项目有效偏好：称呼/表达习惯映射为本地字段；关系缺失留空
-    settings["preferences"] = {
-        "relationship": _pref(prefs, "relationship"),
-        "address": _pref(prefs, "address", "nickname"),
-        "expression": _pref(prefs, "expression", "speaking_style"),
-        "personality": _pref(prefs, "personality"),
-        "background": _pref(prefs, "background"),
-    }
+    settings["preferences"] = import_preferences(prefs)
     settings["memory"] = {"recall_enabled": False}
     settings["tts"] = {**settings.get("tts", {}), "consent": False}
     return settings

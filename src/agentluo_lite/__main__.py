@@ -64,7 +64,7 @@ def _write_smoke_report(report_path: Path, payload: dict) -> None:
 def _smoke_payload(window, root: Path, native_ready: bool, shot_path: Path, shot_ok: bool) -> dict:  # noqa: ANN001
     ready = bool(window.ready)
     return {
-        "ok": ready and shot_ok,
+        "ok": ready and shot_ok and native_ready and bool(window.stage.live.ready),
         "ready": ready,
         "screenshot": str(shot_path),
         "screenshot_ok": shot_ok,
@@ -93,11 +93,26 @@ def _install_smoke_hooks(app, window, engine, args: argparse.Namespace, paths: I
             return
         finished["done"] = True
         shot_ok = False
+        background_visible = False
         try:
-            shot_ok = bool(window.grab().save(str(shot_path)))
+            # 读取实际窗口，避免 QWidget.grab() 重绘父控件时掩盖舞台黑底。
+            shot = window.screen().grabWindow(int(window.winId()))
+            shot_ok = shot.save(str(shot_path))
+            if shot_ok:
+                image = shot.toImage()
+                scale = shot.devicePixelRatio()
+                stage = window.stage.geometry()
+                background_visible = all(
+                    image.pixelColor(round((stage.x() + stage.width() * x) * scale),
+                                     round((stage.y() + stage.height() * 0.1) * scale)).value() > 30
+                    for x in (0.1, 0.4, 0.7)
+                )
         except Exception:  # noqa: BLE001
-            shot_ok = False
-        _write_smoke_report(report_path, _smoke_payload(window, root, native_ready, shot_path, shot_ok))
+            log.exception("读取窗口画面失败")
+        payload = _smoke_payload(window, root, native_ready, shot_path, shot_ok)
+        payload["background_visible"] = background_visible
+        payload["ok"] = payload["ok"] and background_visible
+        _write_smoke_report(report_path, payload)
         window.request_quit()
 
     def on_failed(message: str) -> None:

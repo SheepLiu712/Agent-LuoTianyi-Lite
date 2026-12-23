@@ -226,7 +226,7 @@ class CallRecordsDialog(QDialog):
     def _append_card(self, record: dict[str, Any]) -> None:
         card = QFrame()
         card.setObjectName("callRecordCard")
-        card.setStyleSheet("#callRecordCard { background: #fffafd; border: 1px solid #efd2e1; border-radius: 10px; }")
+        card.setStyleSheet("#callRecordCard { background: #FFFFFF; border: 1px solid #DBE7F0; border-radius: 10px; }")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(4)
@@ -236,7 +236,7 @@ class CallRecordsDialog(QDialog):
             f"只读记录 #{record_id} · 开始：{format_time(record.get('started_at'))} · 结束：{format_time(record.get('ended_at'))}"
         )
         header.setWordWrap(True)
-        header.setStyleSheet("color: #7a4d68; font-weight: 600;")
+        header.setStyleSheet("color: #1F3340; font-weight: 600;")
         layout.addWidget(header)
         fields = [
             ("duration", "时长", format_duration(record.get("duration_ms"))),
@@ -249,7 +249,7 @@ class CallRecordsDialog(QDialog):
             label.setProperty("field", key)
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            label.setStyleSheet("color: #413442;")
+            label.setStyleSheet("color: #1F3340;")
             labels[key] = label
             layout.addWidget(label)
         card.record_id = record_id  # type: ignore[attr-defined]

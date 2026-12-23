@@ -731,6 +731,8 @@ class Core:
         generation = self._profile_generation
         pause_epoch = self._lifecycle.pause_epoch
         endpoint = config.endpoint(purpose)
+        if purpose == "tts" and not config.tts_consent():
+            raise CoreError("请先在模型设置中允许上传台词和参考音频，再验证语音合成。")
         ticket = config.verification_ticket(purpose)
         try:
             ok, message = await client.verify(purpose, endpoint=endpoint)
@@ -946,7 +948,7 @@ class Core:
         return {"deleted": deleted}
 
     # ------------------------------------------------------------------ 动态
-    async def moments_list(self, limit: int = 50, before: str | None = None) -> dict[str, Any]:
+    async def moments_list(self, limit: int = 50, before: str | tuple[str, str] | None = None) -> dict[str, Any]:
         return self.moments.list_posts(limit=limit, before=before)
 
     async def moment_detail(self, post_id: str) -> dict[str, Any]:
@@ -1015,11 +1017,7 @@ class Core:
         return {"freed": freed}
 
     def cached_tts_path(self, message_id: str) -> str:
-        for fmt in ("wav", "mp3", "pcm"):
-            path = self.paths.cache_dir(self.profile.version, "tts") / f"{message_id}.{fmt}"
-            if path.is_file() and path.stat().st_size > 0:
-                return str(path)
-        return ""
+        return self.chat.cached_tts_path(message_id)
 
     # ------------------------------------------------------------------ 归档
     def _invalidate_previews(self) -> None:

@@ -209,7 +209,7 @@ class AvatarCropCanvas(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.fillRect(self.rect(), QColor("#3a2a35"))
+        painter.fillRect(self.rect(), QColor("#1F3340"))
         target = QRectF(
             self._offset_x,
             self._offset_y,
@@ -222,7 +222,7 @@ class AvatarCropCanvas(QWidget):
         shade.addRect(QRectF(self.rect()))
         shade.addRect(self._frame)
         painter.fillPath(shade, QColor(22, 13, 20, 150))
-        pen = QPen(QColor("#f4a6c8"))
+        pen = QPen(QColor("#66CCFF"))
         pen.setWidth(2)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -260,18 +260,18 @@ class AvatarCropDialog(QDialog):
         body.addWidget(self.canvas, 0, Qt.AlignmentFlag.AlignTop)
         side = QVBoxLayout()
         preview_title = QLabel("方形预览")
-        preview_title.setStyleSheet("font-weight: 600; color: #7a4d68;")
+        preview_title.setStyleSheet("font-weight: 600; color: #1F3340;")
         side.addWidget(preview_title)
         self.preview_label = QLabel("")
         self.preview_label.setFixedSize(112, 112)
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setStyleSheet(
-            "border: 1px solid #e8c8d8; border-radius: 16px; background: #fff4fa; color: #a28395;"
+            "border: 1px solid #DBE7F0; border-radius: 16px; background: #F2F8FC; color: #526470;"
         )
         side.addWidget(self.preview_label)
         side.addSpacing(8)
         zoom_title = QLabel("缩放")
-        zoom_title.setStyleSheet("font-weight: 600; color: #7a4d68;")
+        zoom_title.setStyleSheet("font-weight: 600; color: #1F3340;")
         side.addWidget(zoom_title)
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(100, 800)

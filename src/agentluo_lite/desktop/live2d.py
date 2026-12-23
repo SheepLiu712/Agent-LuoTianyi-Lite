@@ -7,8 +7,9 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter
+from PySide6.QtCore import QPointF, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QWidget
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 log = logging.getLogger(__name__)
@@ -43,12 +44,38 @@ def prepare_live2d() -> bool:
         return False
 
 
+class TouchRipple(QWidget):
+    """用独立透明控件绘制触摸圆环，避免改变模型渲染的 OpenGL 状态。"""
+
+    def __init__(self, parent: QWidget, center: QPointF) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setGeometry(round(center.x()) - 66, round(center.y()) - 66, 132, 132)
+        self.animation = QVariantAnimation(self)
+        self.animation.setDuration(400)
+        self.animation.setStartValue(0.0)
+        self.animation.setEndValue(1.0)
+        self.animation.valueChanged.connect(lambda _: self.update())
+        self.animation.finished.connect(self.deleteLater)
+        self.show()
+        self.animation.start()
+
+    def paintEvent(self, event: Any) -> None:  # noqa: N802
+        progress = self.animation.currentValue()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(133, 136, 230, round(255 * (1 - progress))), 10))
+        painter.drawEllipse(QPointF(66, 66), 60 * progress, 60 * progress)
+        painter.end()
+
+
 class Live2DWidget(QOpenGLWidget):
     touched = Signal(str)
 
     def __init__(self, resources_dir: Path, parent: Any = None) -> None:
         super().__init__(parent)
         self.resources = Path(resources_dir)
+        self.background = QPixmap(str(self.resources / "live2d/backgrounds/bg2.jpg"))
         self.model_path = str((self.resources / MODEL_REL).resolve())
         self.model: Any = None
         self.ready = False
@@ -82,6 +109,7 @@ class Live2DWidget(QOpenGLWidget):
             live2d.glInit()
             self.model = live2d.LAppModel()
             self.model.LoadModelJson(self.model_path)
+            self.model.SetScale(1.5)
             self.model.SetAutoBlinkEnable(True)
             self.model.SetAutoBreathEnable(True)
             try:
@@ -112,12 +140,20 @@ class Live2DWidget(QOpenGLWidget):
     def paintGL(self) -> None:  # noqa: N802
         if self._gl is not None and self.ready and self.model is not None:
             gl = self._gl
-            gl.glClearColor(0.976, 0.945, 0.960, 1.0)
+            gl.glClearColor(0.0, 0.0, 0.0, 1.0)
             gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
             # 随包模型闭嘴为 -1。播放层提供的是归一化开合度，0 表示静音。
             self.model.SetParameterValue("ParamMouthOpenY", 2.0 * self._mouth - 1.0, 1.0)
             self.model.Update()
-            self.model.Draw()
+            # Windows 下透明的 OpenGL 控件会遮住父窗口背景，在同一帧内先画房间再画模型。
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                size = self.background.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding)
+                painter.drawPixmap((self.width() - size.width()) // 2, (self.height() - size.height()) // 2,
+                                   size.width(), size.height(), self.background)
+                painter.beginNativePainting()
+                self.model.Draw()
+                painter.endNativePainting()
             return
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(249, 241, 245))
@@ -186,6 +222,7 @@ class Live2DWidget(QOpenGLWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             area = self.hit_area(event.position().x(), event.position().y())
             if area:
+                TouchRipple(self, event.position())
                 self.touched.emit(area)
                 event.accept()
                 return

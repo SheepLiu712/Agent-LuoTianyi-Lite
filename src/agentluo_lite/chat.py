@@ -509,6 +509,16 @@ class ChatService:
         self._wake.set()
 
     # ------------------------------------------------------------------ 视图
+    def cached_tts_path(self, message_id: str) -> str:
+        # 归档中的消息编号来自外部，不能解释为相对路径。
+        if not message_id or Path(message_id).name != message_id or ":" in message_id:
+            return ""
+        for fmt in ("wav", "mp3", "pcm"):
+            path = self.tts_cache_dir / f"{message_id}.{fmt}"
+            if path.is_file() and path.stat().st_size:
+                return str(path)
+        return ""
+
     def message_view(self, row: dict[str, Any]) -> dict[str, Any]:
         meta = row_meta(row)
         media = self.media.view(row["media_id"]) if row.get("media_id") else None
@@ -519,6 +529,7 @@ class ChatService:
             "kind": row["kind"],
             "content": row["content"],
             "media": media,
+            "replay_path": self.cached_tts_path(row["id"]) if row["role"] == "assistant" and row["kind"] == "text" else "",
             "media_id": row.get("media_id"),
             "round_id": row.get("round_id"),
             "segment_index": row.get("segment_index"),
@@ -783,6 +794,8 @@ class ChatService:
         conversation_history = self.maintenance.render_history()
         template = self.prompts.reply_template("reply_agentluo")
         messages = template.render(
+            character_persona=self.prompts.character_persona,
+            speaking_style=self.prompts.speaking_style,
             address_instruction=address_instruction,
             user_persona=self.db.get_profile().get("description") or "（暂无画像）",
             preference_context=preference_context,
@@ -1007,6 +1020,7 @@ class ChatService:
             log.info("TTS 失败：%s", message)
             await self._emit("tts.error", message_id=message_id, error=message)
             return
+        await self._emit("message.updated", message=self.message_view(row))
         if self._sound_suppressed(rt):
             return
         await self._play(
@@ -1035,6 +1049,7 @@ class ChatService:
         )
         if len(blob) < 44:
             raise ModelError("TTS 音频无效")
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = cache_path.with_name(cache_path.name + ".tmp")
         tmp.write_bytes(blob)
         tmp.replace(cache_path)

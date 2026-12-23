@@ -66,7 +66,7 @@ def window_factory(qt_app, monkeypatch, tmp_path):
     yield _make
     for win in windows:
         win._quitting = True
-        win._speech_timer.stop()
+        win._playback_timer.stop()
         win.audio.shutdown()
         win.hide()
         win.deleteLater()
@@ -103,7 +103,8 @@ def test_bootstrap_failure_disables_actions_and_retry_recovers_new_profile(windo
     assert window.profile_ready is True
     assert window.applied_profile_version == "B"
     assert window.history.view_of("b1")["content"] == "B 消息"
-    assert window.send_btn.isEnabled() and window.input.isEnabled()
+    assert window.input.isEnabled()
+    assert window.send_btn.isEnabled() == bool(window.input.toPlainText().strip())
 
     # B -> C 后端成功但 Qt bootstrap 失败
     engine.calls.clear()
@@ -112,7 +113,7 @@ def test_bootstrap_failure_disables_actions_and_retry_recovers_new_profile(windo
     boot_c = engine.take("bootstrap")
     assert window.profile_ready is False
     assert window.applied_profile_version == "B"
-    for widget in (window.send_btn, window.input, window.image_btn, window.calls_btn, window.moments_btn):
+    for widget in (window.send_btn, window.input, window.image_btn, settings.calls_btn, window.moments_btn):
         assert not widget.isEnabled()
     window.input.setPlainText("失败草稿")
     engine.calls.clear()
@@ -156,7 +157,8 @@ def test_bootstrap_failure_disables_actions_and_retry_recovers_new_profile(windo
     assert window.applied_profile_version == "C"
     assert [view["id"] for view in window.history.views()] == ["c1"]
     assert window.history.view_of("b1") is None
-    assert window.send_btn.isEnabled() and window.input.isEnabled()
+    assert window.input.isEnabled()
+    assert window.send_btn.isEnabled() == bool(window.input.toPlainText().strip())
     assert settings.refresh_history_btn.text() == "刷新历史"
 
     engine.calls.clear()
@@ -315,7 +317,7 @@ def test_moments_publish_survives_query_reload_and_preserves_new_draft(window_fa
     dui._pump(qt_app)
 
     # 发布结果未返回前先收到 moments.updated 导致查询重载；不得使发布成功回调失效
-    moments.new_post.setText("第一条动态")
+    moments.new_post.setPlainText("第一条动态")
     engine.calls.clear()
     moments._publish_post()
     dui._pump(qt_app)
@@ -324,7 +326,7 @@ def test_moments_publish_survives_query_reload_and_preserves_new_draft(window_fa
     dui._pump(qt_app)
     engine.respond(publish, value={"id": "post-1"})
     dui._pump(qt_app)
-    assert moments.new_post.text() == ""
+    assert moments.new_post.toPlainText() == ""
     pending_reloads = engine.pending("moments_list")
     assert pending_reloads
     engine.respond(
@@ -337,29 +339,30 @@ def test_moments_publish_survives_query_reload_and_preserves_new_draft(window_fa
         },
     )
     dui._pump(qt_app)
-    assert moments.post_list.count() == 1
+    assert moments.post_list.item(1).text() == "已经到底了"
+    assert moments.post_list.currentRow() == 0
     for req in list(engine.pending("moment_detail")):
         engine.respond(req, value={"id": "post-1", "author_type": "user", "created_at": "2026-12-21T10:00:00", "content": "第一条动态", "image_refs": [], "comments": [], "allow_comment": True, "status": "published", "source_type": "post"})
         break
 
     # 等待期间用户输入了新草稿：成功后不得清掉新草稿
-    moments.new_post.setText("第二版草稿")
+    moments.new_post.setPlainText("第二版草稿")
     engine.calls.clear()
     moments._publish_post()
     dui._pump(qt_app)
     publish2 = engine.take("publish_post")
-    moments.new_post.setText("等待期间新写的内容")
+    moments.new_post.setPlainText("等待期间新写的内容")
     engine.respond(publish2, value={"id": "post-2"})
     dui._pump(qt_app)
-    assert moments.new_post.text() == "等待期间新写的内容"
+    assert moments.new_post.toPlainText() == "等待期间新写的内容"
 
     # 错档案迟到发布成功不得清掉新草稿
-    moments.new_post.setText("错档案动态")
+    moments.new_post.setPlainText("错档案动态")
     engine.calls.clear()
     moments._publish_post()
     dui._pump(qt_app)
     stale_post = engine.take("publish_post")
-    moments.new_post.setText("错档案新草稿")
+    moments.new_post.setPlainText("错档案新草稿")
     engine.event_received.emit({"type": "profile.changed", "version": "B"})
     dui._pump(qt_app)
     boot_b = engine.take("bootstrap")
@@ -368,7 +371,7 @@ def test_moments_publish_survives_query_reload_and_preserves_new_draft(window_fa
     engine.respond(stale_post, value={"id": "post-stale"})
     dui._pump(qt_app)
     assert moments.isHidden()
-    assert moments.new_post.text() == "错档案新草稿"
+    assert moments.new_post.toPlainText() == "错档案新草稿"
 
 
 def test_moments_comment_survives_query_reload_and_wrong_profile_does_not_clear(
@@ -401,7 +404,7 @@ def test_moments_comment_survives_query_reload_and_wrong_profile_does_not_clear(
     }
     engine.respond(detail, value=post_view)
     dui._pump(qt_app)
-    moments.comment_input.setText("评论内容")
+    moments.comment_input.setPlainText("评论内容")
     engine.calls.clear()
     moments._publish_comment()
     dui._pump(qt_app)
@@ -410,7 +413,7 @@ def test_moments_comment_survives_query_reload_and_wrong_profile_does_not_clear(
     dui._pump(qt_app)
     engine.respond(comment, value={"id": "comment-1"})
     dui._pump(qt_app)
-    assert moments.comment_input.text() == ""
+    assert moments.comment_input.toPlainText() == ""
     pending_reloads = engine.pending("moments_list")
     assert pending_reloads
     engine.respond(
@@ -433,15 +436,15 @@ def test_moments_comment_survives_query_reload_and_wrong_profile_does_not_clear(
         ),
     )
     dui._pump(qt_app)
-    assert moments.comment_list.count() == 1
+    assert "评论内容" in [label.text() for label in moments.detail.findChildren(dui.QLabel)]
 
     # 错档案迟到评论成功不得清掉新输入的草稿
-    moments.comment_input.setText("错档案旧评论")
+    moments.comment_input.setPlainText("错档案旧评论")
     engine.calls.clear()
     moments._publish_comment()
     dui._pump(qt_app)
     stale_comment = engine.take("comment")
-    moments.comment_input.setText("错档案新草稿")
+    moments.comment_input.setPlainText("错档案新草稿")
     engine.event_received.emit({"type": "profile.changed", "version": "B"})
     dui._pump(qt_app)
     boot_b = engine.take("bootstrap")
@@ -450,7 +453,7 @@ def test_moments_comment_survives_query_reload_and_wrong_profile_does_not_clear(
     engine.respond(stale_comment, value={"id": "comment-stale"})
     dui._pump(qt_app)
     assert moments.isHidden()
-    assert moments.comment_input.text() == "错档案新草稿"
+    assert moments.comment_input.toPlainText() == "错档案新草稿"
 
 
 _MINIMIZED_CHILD = r"""
