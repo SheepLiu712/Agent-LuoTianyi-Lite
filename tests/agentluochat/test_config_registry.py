@@ -55,7 +55,7 @@ def test_registry_definitions_and_legacy_exports() -> None:
     assert tuple(key for key, _label in settings_module.PREFERENCE_FIELDS) == model_registry.PREFERENCE_KEYS
     assert PURPOSES == ("chat", "function", "image", "tts", "embedding", "rerank")
     assert set(DEFAULT_MODELS) == set(PURPOSES)
-    assert DEFAULT_MODELS["chat"] == {"base_url": DASHSCOPE_COMPAT, "model": "glm-5.2", "api_style": "openai"}
+    assert DEFAULT_MODELS["chat"] == {"base_url": DASHSCOPE_COMPAT, "model": "qwen3.8-flash", "api_style": "openai"}
     assert DEFAULT_MODELS["tts"]["api_style"] == "bailian_audio"
     assert DEFAULT_MODELS["embedding"]["dimensions"] == 1024
     assert DEFAULT_MODELS["rerank"]["base_url"] == DASHSCOPE_RERANK
