@@ -1,6 +1,6 @@
 # Lite 单机版六模块重构规格
 
-基线为上游 `feat/agentluochat-lite` 的 `9bcce10`。本文规定代码组织、迁移顺序及行为保持要求。产品语义沿用 [Lite 产品规格](SPEC.md)。每阶段一份拉取请求（PR），按顺序合入。
+基线为上游 `feat/agentluochat-lite` 的 `9bcce10`。本文规定代码组织、迁移顺序及行为保持要求。产品语义沿用 [Lite 产品规格](../开发进程文档/SPEC/AgentluoChat-Lite/SPEC.md)。每阶段一份拉取请求（PR），按顺序合入。
 
 ## 用户故事
 

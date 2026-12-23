@@ -1,14 +1,13 @@
 # AgentluoChat-Lite
 
-独立、单用户、本地优先的 Windows 桌面聊天程序，按 `docs/spec/AgentluoChat-Lite/` 的规格实现
-（原项目数据一次性导入、长期回忆、动态/私密日记、主动发言、朗读与固定曲库）。
+独立、单用户、本地优先的 Windows 桌面聊天程序，功能范围见[产品需求文档（PRD）](docs/开发进程文档/PRD/AgentluoChat-Lite/PRD.md)，验收依据见[功能规格说明（SPEC）](docs/开发进程文档/SPEC/AgentluoChat-Lite/SPEC.md)。
 
 - **形态**：PySide6 Widgets 桌面窗口 + 原生 Live2D（`live2d-py`），单一 Python 进程与进程内事件循环；不启动本地服务、不监听端口。
 - **边界**：不含账号/登录/麦克风/录音/实时通话/自动学歌/外部采集/自动更新/主动普通动态；动态检查仅对用户新帖或新评论回应。
 - **数据**：安装根目录下 `data/` 本地保存；密钥使用 Windows DPAPI 加密并绑定服务地址；备份、日志、缓存与索引分离。
-- **开发入口**：当前实现位于 src/agentluo_lite/，测试位于 	ests/agentluochat/，构建使用 scripts/build_agentluochat_windows.ps1。旧版保留于 Git 历史。见[重构规格](docs/spec/AgentluoChat-Lite/REFACTOR.md)。
+- 开发代码位于 [src/agentluo_lite/](src/agentluo_lite/)，回归测试位于 [tests/agentluochat/](tests/agentluochat/)。业务术语见[术语表](docs/开发进程文档/PRD/AgentluoChat-Lite/CONTEXT.md)。
 
-> ⚠️ 随包资源（Live2D 模型、参考音频、预制触摸语音、固定歌曲资料与两首裁剪唱段）来自旧仓库/上游。发布者已确认再分发许可（2026-12-22），详见 [`NOTICE.md`](NOTICE.md)。本轮修正范围和证据见[验证记录第 8 节](docs/agentluochat-lite-verification.md#8-2026-12-21-修正记录)、[核心与存储复审](docs/agentluochat-lite-gate1.md)和[桌面与启动复审](docs/agentluochat-lite-gate2.md)。
+> ⚠️ 随包资源（Live2D 模型、参考音频、预制触摸语音、固定歌曲资料与两首裁剪唱段）来自旧仓库/上游。发布者已确认再分发许可（2026-12-22），详见 [`NOTICE.md`](NOTICE.md)。首版修正范围和证据见[验证记录第 8 节](docs/archived/agentluochat-lite-verification.md#8-2026-12-21-修正记录)、[核心与存储复审](docs/archived/agentluochat-lite-gate1.md)和[桌面与启动复审](docs/archived/agentluochat-lite-gate2.md)。
 
 ## 快速开始（开发/本机运行）
 
@@ -107,17 +106,33 @@ python tools/build_song_pack.py --knowledge-db "<knowledge_db.db>" --songs-dir "
 ```
 
 - `tests/agentluochat/` 覆盖：档案与 DPAPI、六类模型配置/验证/换地址丢密钥、分段交付与实际播放门控、新消息插入、首段前取消合并、图片批处理与失败排除、打字等待、停止/托盘静音、主动发言机会与衰减、长期记忆索引生命周期/损坏/重排变更/删除同步、动态回复/不回应/失败/记忆分离与完整偏好注入、日记阈值/幂等/不可评论/次日补试/第三天不补、点歌缺失包与完整流程、制包工具裁剪校验、v2 归档校验/一次性导入/旧帖新评论、Lite 备份恢复往返与损坏包拒绝，以及 TTS 下载 SSRF 防护/目录 junction 拒绝/日志 traceback 脱敏/备份暂停/伪造 Lite 备份拒绝等安全回归。修订还覆盖工作线程取消后结算、退出/切档失败、旧库迁移回滚、验证迟到与设置保存故障；实际通过数量以验证记录中对应提交/工作区的执行证据为准。
-- 真实付费模型、音频输出设备、PyInstaller 构建与跨机恢复未在离线测试中执行；相关状态与实际验证证据见 `docs/agentluochat-lite-implementation-checklist.md` 与 `docs/agentluochat-lite-verification.md`。
+- 离线测试不覆盖真实付费模型、音频设备和跨机恢复。首版测试的环境、结果及限制见[历史验证记录](docs/archived/agentluochat-lite-verification.md)。
 
-## 发布构建（未在本轮执行）
+## 发布构建
 
-本轮环境未安装 PyInstaller，因此未生成可执行发布目录；已提供 `scripts/build_agentluochat_windows.ps1` 与入口脚本 `scripts/launch_agentluochat_lite.py`，发布前需在干净的 Windows 构建机安装依赖后执行 PyInstaller onedir 构建（`resources/` 打包进 `_internal/resources`，冻结运行时由 `_MEIPASS/resources` 回退读取）。
-入口：`agentluo_lite.__main__:main`；只读数据：`resources/`；请勿把 `data/` 打包进分发物。
+在已安装项目依赖和 PyInstaller 的 Windows 环境中，从仓库根目录运行 [构建脚本](scripts/build_agentluochat_windows.ps1)。
 
-## 目录结构（新实现）
+```powershell
+.\scripts\build_agentluochat_windows.ps1
+```
 
-- `src/agentluo_lite/`：核心（`core.py` 命令与档案协调、`profile_services.py` 候选服务图、`lifecycle.py` 准入与结算、`chat.py` 时序协调、`memory.py` 长期回忆、`model_client.py`、`model_registry.py` 用途/服务定义、`settings_schema.py` 共享校验、`settings.py`、`secrets.py`、`moments.py`、`tasks.py`、`singing.py`、`maintenance.py`、`storage/`）。
-- `src/agentluo_lite/desktop/`：仅此层依赖 Qt（窗口、设置、原生 Live2D、播放器、桥接线程、脱敏日志）。
-- `tools/build_song_pack.py`：离线歌曲包制包工具（构建期解码/裁剪/统一音量/校验；运行时只读产物）。
-- `docs/spec/AgentluoChat-Lite/`：规格原文；`docs/agentluochat-lite-*.md`：计划、验证与提交前检查清单。
-- `AI_DECISIONS.md`：实施中的待定决策记录。
+程序入口为 `agentluo_lite.__main__:main`。构建产物位于 `dist/AgentluoChat-Lite/`，随包资源位于 `_internal/resources/`。请勿把本机 `data/` 目录打包进分发物。
+
+## 目录结构
+
+| 源码目录 | 职责 |
+| --- | --- |
+| [character](src/agentluo_lite/character/) | 角色认知、偏好解释、记忆、日记、动态回复生成与演唱 |
+| [interaction](src/agentluo_lite/interaction/) | 输入等待、轮次管理、回复交付、语音互斥、触摸与动态交互 |
+| [application](src/agentluo_lite/application/) | 软件设置、头像、缓存和归档导入检查 |
+| [runtime](src/agentluo_lite/runtime/) | 档案服务装配、切换、后台调度和桌面命令 |
+| [infrastructure](src/agentluo_lite/infrastructure/) | 模型接入、数据存储、平台能力与通用执行机制 |
+| [desktop](src/agentluo_lite/desktop/) | 窗口、设置页、线程通信、Live2D 渲染和音频播放 |
+
+[离线歌曲包工具](tools/build_song_pack.py)负责构建时的解码、裁剪、音量统一与校验。运行时只读取生成的歌曲包。
+
+## 开发文档
+
+- [产品需求（PRD）](docs/开发进程文档/PRD/)记录产品范围和业务术语。
+- [功能规格（SPEC）](docs/开发进程文档/SPEC/)记录功能行为、接口和验收标准。
+- [历史归档](docs/archived/README.md)收录已完成的[六模块重构](docs/archived/REFACTOR.md)、迁移清单、调研、实施计划和验证证据。
