@@ -1,0 +1,92 @@
+plugins {
+    id 'com.android.library'
+    id 'expo-module-gradle-plugin'
+    id 'com.chaquo.python'
+}
+
+group = 'com.agentluo.probe'
+version = '0.1.0'
+def isProbe = System.getenv("LITE_VARIANT") == "probe"
+def repo = rootProject.projectDir.parentFile.parentFile
+def generated = layout.buildDirectory.dir("generated/litePython")
+def syncCore = tasks.register("syncLiteCore", Sync) {
+    from(new File(repo, "src")) {
+        include "agentluo_lite/**/*.py"
+        exclude "agentluo_lite/desktop/**", "agentluo_lite/__main__.py", "agentluo_lite/runtime/single_instance.py"
+    }
+    if (isProbe) {
+        from(new File(repo, "resources/prepared_speech")) { into "samples/prepared_speech" }
+        from(new File(repo, "resources/song_pack/catalog.json")) { into "samples" }
+    } else {
+        from(new File(repo, "resources")) {
+            include "persona/**", "prompts/**", "song_pack/**", "tts/**", "licenses/**", "NOTICE.md",
+                    "live2d/interface_config.json", "prepared_speech/**"
+            into "agentluo_lite/resources"
+        }
+    }
+    into generated
+}
+android {
+    namespace 'com.agentluo.probe'
+    // Expo 注册固定入口，验证包和正式包只编译各自的宿主。
+    if (isProbe) sourceSets.main.java.setSrcDirs(["src/probe/java"])
+    defaultConfig {
+        versionName project.version.toString()
+        minSdk 24
+        ndk { abiFilters(*project.findProperty('reactNativeArchitectures').split(',').findAll { it in ['arm64-v8a','x86_64'] }) }
+    }
+}
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        if (System.getenv("LITE_BUILD_PYTHON")) buildPython(System.getenv("LITE_BUILD_PYTHON"))
+        if (isProbe) extractPackages("samples", "agentluo_lite")
+        else extractPackages("agentluo_lite")
+        pip {
+            // 同时锁定传递依赖，避免跨机器生成不同的 Python 运行环境。
+            install("Jinja2==3.1.6")
+            install("MarkupSafe==3.0.4")
+            install("anyio==4.16.0")
+            install("certifi==2026.11.20")
+            install("chaquopy-freetype==2.9.1")
+            install("chaquopy-libcxx==180000")
+            install("chaquopy-libgfortran==4.9")
+            install("chaquopy-libjpeg==1.5.3")
+            install("chaquopy-openblas==0.2.20")
+            install("h11==0.16.0")
+            install("httpcore==1.0.9")
+            install("httpx==0.28.1")
+            install("idna==3.22")
+            install("numpy==1.26.2")
+            install("pillow==11.0.0")
+            install("typing_extensions==4.16.0")
+            install("tzdata==2025.2")
+            install("websockets==15.0.1")
+        }
+    }
+    sourceSets {
+        main {
+            srcDir(generated.get().asFile)
+            if (isProbe) srcDir("src/probe/python")
+        }
+    }
+}
+tasks.configureEach { if (name.matches("merge.*PythonSources")) dependsOn(syncCore) }
+
+
+
+// 手机端只用 Pillow 做照片处理。其可选字体扩展依赖旧的 4 KB FreeType。
+// 只从当前变体的生成物中剔除这一对文件，不修改 pip 缓存或桌面安装。
+tasks.configureEach { task ->
+    if (task.name.matches("install.*PythonRequirements")) {
+        def variant = task.name.substring("install".length(), task.name.indexOf("PythonRequirements")).uncapitalize()
+        def pipDir = layout.buildDirectory.dir("python/pip/" + variant)
+        task.doLast {
+            ["common", "arm64-v8a", "x86_64"].each { abi ->
+                ["PIL/_imagingft.so", "chaquopy/lib/libfreetype.so"].each { lib ->
+                    java.nio.file.Files.deleteIfExists(pipDir.get().file(abi + "/" + lib).asFile.toPath())
+                }
+            }
+        }
+    }
+}

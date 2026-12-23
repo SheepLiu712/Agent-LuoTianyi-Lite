@@ -5,7 +5,6 @@ import hashlib
 import json
 import logging
 import math
-import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +17,7 @@ from agentluo_lite.infrastructure.platform.paths import ProfilePaths, write_json
 from agentluo_lite.infrastructure.storage.chat_db import ChatDB
 from agentluo_lite.infrastructure.storage.chunks import CHUNKER_VERSION, TOKENIZER_VERSION, split_content, tokenize
 from agentluo_lite.infrastructure.storage.memory_db import MemoryDB
+from agentluo_lite.infrastructure.storage.vector_index import ChromaVectorIndex, IndexCorrupt, VectorIndex
 from agentluo_lite.infrastructure.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -81,7 +81,7 @@ class RecallResult:
 
 
 class MemoryService:
-    """方案：memory.sqlite 正本 + Chroma 向量 + BM25 + DashScope 重排。"""
+    """方案：memory.sqlite 正本 + 平台向量索引 + BM25 + DashScope 重排。"""
 
     def __init__(
         self,
@@ -91,6 +91,8 @@ class MemoryService:
         config: ModelConfigService,
         client: ModelClient,
         index_root: Path,
+        *,
+        index_factory: Callable[[Path], VectorIndex] | None = None,
     ) -> None:
         self.profile = profile
         self.chat_db = chat_db
@@ -100,13 +102,11 @@ class MemoryService:
         self.index_root = Path(index_root)
         self.index_root.mkdir(parents=True, exist_ok=True)
         self._meta_file = self.index_root / "index_meta.json"
-        self._chroma_dir = self.index_root / "chroma"
+        self._index = (index_factory or ChromaVectorIndex)(self.index_root)
         self._build_lock = asyncio.Lock()
         self._build_running = False
         self._workers: set[asyncio.Future] = set()
         self._build_progress: dict[str, Any] = {"status": "idle", "processed": 0, "total": 0, "error": ""}
-        self._chroma_client: Any = None
-        self._chroma_lock = threading.Lock()
 
     # ------------------------------------------------------------------ 配置与索引状态
     async def _run_settled(self, func, /, *args, **kwargs):
@@ -117,6 +117,7 @@ class MemoryService:
         while True:
             pending = [worker for worker in list(self._workers) if not worker.done()]
             if not pending:
+                self._index.close()
                 return
             for worker in pending:
                 while not worker.done():
@@ -142,40 +143,19 @@ class MemoryService:
     def _config_hash(self) -> str:
         return self._config_hash_for(self._embedding_cfg())
 
-    def _collection_name(self) -> str:
-        return f"memory_{self._config_hash()}"
-
     def _read_meta(self) -> dict[str, Any]:
         if not self._meta_file.is_file():
             return {}
         try:
             data = json.loads(self._meta_file.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+            if isinstance(data, dict) and data:
+                return data
+        except (OSError, ValueError) as exc:
+            log.warning("读取个人索引元数据失败：%s", type(exc).__name__)
+        return {"status": "corrupt"}
 
     def _write_meta(self, meta: dict[str, Any]) -> None:
         write_json_atomic(self._meta_file, meta)
-
-    def _chroma(self) -> Any:
-        if self._chroma_client is None:
-            with self._chroma_lock:
-                if self._chroma_client is None:
-                    import chromadb
-                    from chromadb.config import Settings
-
-                    self._chroma_dir.mkdir(parents=True, exist_ok=True)
-                    self._chroma_client = chromadb.PersistentClient(
-                        path=str(self._chroma_dir),
-                        settings=Settings(anonymized_telemetry=False, allow_reset=False),
-                    )
-        return self._chroma_client
-
-    def _collection(self, name: str, *, create: bool = False) -> Any:
-        client = self._chroma()
-        if create:
-            return client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
-        return client.get_collection(name=name)
 
     def recall_status(self, build_active: bool | None = None) -> dict[str, Any]:
         """长期回忆当前状态：disabled / unconfigured / unbuilt / building / mismatch / corrupt / ready。"""
@@ -204,6 +184,8 @@ class MemoryService:
             return {**base, "state": "building", "reason": "索引正在建立中"}
         if not meta:
             return {**base, "state": "unbuilt", "reason": "尚未建立个人记忆索引，需要确认后建立"}
+        if meta.get("status") == "corrupt":
+            return {**base, "state": "corrupt", "reason": "个人向量索引损坏，需要重新建立"}
         if meta.get("status") == "building":
             return {
                 **base,
@@ -224,8 +206,7 @@ class MemoryService:
         if type(indexed) is not int or indexed < 0:
             return {**base, "state": "corrupt", "reason": "向量索引元数据损坏，需要重新建立"}
         try:
-            collection = self._collection(collection_name)
-            count = int(collection.count())
+            count = self._index.count(collection_name)
         except Exception:  # noqa: BLE001
             return {**base, "state": "corrupt", "reason": "本地向量索引缺失或损坏，需要重新建立"}
         if count != indexed or indexed > counts["chunks"]:
@@ -405,7 +386,8 @@ class MemoryService:
                     pass
 
         try:
-            await self._run_settled(self._reset_collection, collection_name)
+            collection_name = await self._run_settled(self._reset_collection, collection_name)
+            meta["collection"] = collection_name
             initial = await self._run_settled(self.db.all_chunks)
             total = len(initial)
             emit(0, total, "snapshot")
@@ -421,12 +403,10 @@ class MemoryService:
                     if len(vector) != cfg["dimensions"]:
                         raise ModelError("embedding 维度与配置不一致")
                 await self._run_settled(
-                    self._upsert_chunks,
+                    self._index.upsert,
                     collection_name,
                     [str(c["id"]) for c in batch],
                     vectors,
-                    texts,
-                    [{"memory_id": str(c["memory_id"])} for c in batch],
                 )
                 processed_ids.update(str(c["id"]) for c in batch)
                 emit(len(processed_ids), max(total, len(processed_ids)), phase)
@@ -448,9 +428,11 @@ class MemoryService:
             final_ids = {str(c["id"]) for c in final_chunks}
             if final_ids != processed_ids:
                 raise ModelError("索引补齐后与记忆正本仍不一致，请重试")
-            count = await self._run_settled(self._collection_count, collection_name)
+            count = await self._run_settled(self._index.count, collection_name)
             if count != len(final_ids):
                 raise ModelError("向量索引核验失败：数量与正本不一致")
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError
             ready_meta = {
                 **meta,
                 "status": "ready",
@@ -501,20 +483,8 @@ class MemoryService:
         }
         return True
 
-    def _reset_collection(self, name: str) -> None:
-        client = self._chroma()
-        try:
-            client.delete_collection(name)
-        except Exception:  # noqa: BLE001
-            pass
-        client.get_or_create_collection(name=name, metadata={"hnsw:space": "cosine"})
-
-    def _upsert_chunks(self, name: str, ids: list[str], vectors: list[list[float]], texts: list[str], metadatas: list[dict[str, Any]]) -> None:
-        collection = self._collection(name, create=True)
-        collection.upsert(ids=ids, embeddings=vectors, documents=texts, metadatas=metadatas)
-
-    def _collection_count(self, name: str) -> int:
-        return int(self._collection(name).count())
+    def _reset_collection(self, name: str) -> str:
+        return self._index.reset(name)
 
     def build_progress(self) -> dict[str, Any]:
         return dict(self._build_progress)
@@ -575,13 +545,9 @@ class MemoryService:
         return chunk_by_id, allowed
 
     async def _vector_rank(self, query_vec, meta, chunks, chunk_by_id, allowed, *, limit: int) -> list[tuple[str, float]]:
-        collection = self._collection(str(meta["collection"]))
         n = min(max(limit, 1), len(chunks))
-        result = await self._run_settled(
-            collection.query, query_embeddings=[query_vec], n_results=n, include=["distances"]
-        )
-        vector_ids = [str(i) for i in (result.get("ids") or [[]])[0] if str(i) in chunk_by_id]
-        vector_ids = [i for i in vector_ids if allowed(i)]
+        ids = await self._run_settled(self._index.query, str(meta["collection"]), query_vec, n)
+        vector_ids = [i for i in ids if i in chunk_by_id and allowed(i)]
         vector_rank: list[tuple[str, float]] = []
         seen_mem: set[str] = set()
         for chunk_id in vector_ids:
@@ -714,6 +680,11 @@ class MemoryService:
             ordered = await self._rerank_items(text, expanded)
             selected, truncated = self._select_within_budget(ordered)
             return RecallResult(items=selected, available=True, truncated=truncated)
+        except IndexCorrupt as exc:
+            log.warning("长期回忆检索时检测到索引损坏：%s", exc)
+            if meta == self._read_meta():
+                self._write_meta({**meta, "status": "corrupt"})
+            return RecallResult(available=False, reason="个人向量索引损坏，需要重新建立")
         except ModelNotReady as exc:
             return RecallResult(available=False, reason=f"长期回忆未就绪：{exc}")
         except Exception as exc:  # noqa: BLE001
@@ -731,11 +702,10 @@ class MemoryService:
         meta = self._read_meta()
         if meta.get("status") == "ready" and meta.get("config_hash") == self._config_hash():
             try:
-                collection = self._collection(str(meta.get("collection") or ""))
+                collection = str(meta.get("collection") or "")
                 if chunk_ids:
-                    collection.delete(ids=chunk_ids)
-                remaining = int(collection.count())
-                meta["total_chunks"] = remaining
+                    self._index.delete(collection, chunk_ids)
+                meta["total_chunks"] = self._index.count(collection)
                 self._write_meta(meta)
             except Exception as exc:  # noqa: BLE001
                 log.warning("删除记忆时清理向量索引失败：%s", type(exc).__name__)

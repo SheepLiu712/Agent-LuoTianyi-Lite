@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Live2D Tianyi</title>
+  <style>
+    * { margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      touch-action: none; /* 阻止移动端默认的滚动缩放，优化触摸体验 */
+    }
+    #live2d {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+    <!-- 1. PixiJS -->
+  <script src="./js/pixi.min.js"></script>
+  <!-- 2. Live2D Cubism Core (Cubism 3/4) -->
+  <script src="./js/live2dcubismcore.min.js"></script>
+  <!-- 3. pixi-live2d-display (仅 Cubism4) -->
+  <script src="./js/cubism4.min.js"></script>
+</head>
+<body>
+  <canvas id="live2d"></canvas>
+
+  <script>
+    // === 调试工具函数 ===
+
+    // 将 PIXI 挂载到全局供 pixi-live2d-display 读取
+    window.PIXI = PIXI;
+
+    window.addEventListener('error', (event) => {
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'modelLoaded',
+          success: false,
+          error: `${event.message || 'unknown error'} at ${event.filename || ''}:${event.lineno || 0}:${event.colno || 0}`,
+        }));
+      }
+    });
+
+    let model;
+    let autoEyeBlink;
+    let app;
+    let presentationMode = 'chat';
+    let resizePresentation = () => {};
+    window.setPresentationMode = (mode) => {
+      if (mode !== 'chat' && mode !== 'call') throw new Error('invalid_presentation_mode');
+      presentationMode = mode;
+      resizePresentation();
+    };
+    const FOCUS_Y_OFFSET_RATIO = 0.0;
+    const MODEL_SETTINGS_URL = './models/luo/model.model3.json';
+
+    const unique = (items) => [...new Set(items.filter(Boolean))];
+
+    const collectModelAssetUrls = (settings) => {
+      const base = MODEL_SETTINGS_URL.slice(0, MODEL_SETTINGS_URL.lastIndexOf('/') + 1);
+      const refs = settings.FileReferences || {};
+      const urls = [
+        MODEL_SETTINGS_URL,
+        refs.Moc && base + refs.Moc,
+        refs.Physics && base + refs.Physics,
+        ...(refs.Textures || []).map((file) => base + file),
+        ...(refs.Expressions || []).map((item) => item.File && base + item.File),
+      ];
+
+      if (refs.Motions) {
+        Object.values(refs.Motions).forEach((motions) => {
+          (motions || []).forEach((motion) => {
+            if (motion.File) urls.push(base + motion.File);
+            if (motion.Sound) urls.push(base + motion.Sound);
+          });
+        });
+      }
+
+      return unique(urls);
+    };
+
+    const preloadLive2DAssets = async () => {
+      try {
+        const settingsResponse = await fetch(MODEL_SETTINGS_URL, { cache: 'force-cache' });
+        if (!settingsResponse.ok) {
+          throw new Error(`settings preload failed: ${settingsResponse.status}`);
+        }
+        const settings = await settingsResponse.json();
+        const urls = collectModelAssetUrls(settings);
+        await Promise.allSettled(
+          urls.map((url) => fetch(url, { cache: 'force-cache' }).then((response) => {
+            if (!response.ok) throw new Error(`${url}: ${response.status}`);
+            return response.arrayBuffer();
+          })),
+        );
+        console.log('Live2D assets preloaded:', urls.length);
+      } catch (error) {
+        console.warn('Live2D asset preload skipped:', error);
+      }
+    };
+
+    let mouthLevel = -1;
+    const init = async () => {
+      try {
+        if (!window.PIXI) {
+          throw new Error('PIXI is not loaded');
+        }
+        if (!window.PIXI.live2d || !window.PIXI.live2d.Live2DModel) {
+          throw new Error('pixi-live2d-display is not loaded');
+        }
+        const Live2DModel = window.PIXI.live2d.Live2DModel;
+
+        console.log('===== Live2D 初始化开始 =====');
+        console.log('Checking PIXI:', !!window.PIXI);
+        console.log('Checking Live2DModel:', !!Live2DModel);
+
+        const canvas = document.getElementById('live2d');
+
+        // 初始化 PIXI 应用
+        app = new PIXI.Application({
+          view: canvas,
+          resizeTo: window,
+          transparent: true,
+          backgroundAlpha: 0,
+          resolution: window.devicePixelRatio || 1,
+          autoDensity: true,
+          antialias: true,
+        });
+        await preloadLive2DAssets();
+
+        model = await Live2DModel.from(MODEL_SETTINGS_URL, {
+            autoInteract: false, // 关闭自带的交互，我们手动接管以获得更高控制权
+            onError: (err) => { console.error('Model load internal error:', err); }
+        });
+
+        autoEyeBlink = model.internalModel.eyeBlink;
+        app.stage.addChild(model);
+        model.eventMode = 'none';
+        model.interactive = false;
+        model.interactiveChildren = false;
+
+        // 响应式缩放与居中
+        const naturalWidth = model.width;
+        const naturalHeight = model.height;
+        const resizeModel = () => {
+          const inCall = presentationMode === 'call';
+          // 模型画布左右有透明留白；通话按可见轮廓校准至屏幕宽度。
+          const scaleX = (window.innerWidth * (inCall ? 1.75 : 1.2)) / naturalWidth;
+          const scaleY = (window.innerHeight * (inCall ? 0.9 : 1.10)) / naturalHeight;
+          model.scale.set(Math.min(scaleX, scaleY));
+          model.x = window.innerWidth * 0.5 - (model.width / 2);
+          // 当前模型的脚底位于画布高度约 93%，与两种背景构图中的地毯对齐。
+          model.y = inCall
+            ? window.innerHeight * 0.84 - model.height * 0.93
+            : window.innerHeight * 0.5 - model.height / 2;
+        };
+        resizePresentation = resizeModel;
+        resizeModel();
+        model.expression('normal');
+        model.internalModel.on('beforeModelUpdate', () => {
+          model.internalModel.coreModel.setParameterValueById('ParamMouthOpenY', mouthLevel);
+        });
+        window.addEventListener('resize', resizeModel);
+
+        const focusAt = (x, y) => {
+          if (!model) return;
+          model.focus(x, y);
+        };
+
+        // ① 目光跟随：直接交给 pixi-live2d-display / Cubism 的 FocusController 处理平滑
+        const onPointerMove = (event) => {
+          if (model) {
+            const cx = event.clientX ?? (event.touches && event.touches[0] && event.touches[0].clientX);
+            const cy = event.clientY ?? (event.touches && event.touches[0] && event.touches[0].clientY);
+            if (cx !== undefined && cy !== undefined) {
+              focusAt(cx, cy);
+            }
+          }
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('touchmove', onPointerMove);
+
+        // 指针离开 canvas 时回到中心；回中平滑由 Live2D 库自身处理
+        const resetGaze = () => {
+          model.internalModel.focusController.focus(0, 0);
+        };
+        canvas.addEventListener('pointerleave', resetGaze);
+
+        // 触摸视觉反馈（浅蓝色圆环，扩大淡出）
+        let ripples = [];
+        const RIPPLE_MAX_RADIUS = 60;
+        const RIPPLE_DURATION = 0.5; // 秒
+        const rippleContainer = new PIXI.Graphics();
+        app.stage.addChild(rippleContainer);
+
+        function updateRipples(dt) {
+          rippleContainer.clear();
+          ripples = ripples.filter(r => r.alpha > 0.01);
+          for (const r of ripples) {
+            r.radius += (RIPPLE_MAX_RADIUS / RIPPLE_DURATION) * dt;
+            const progress = Math.min(r.radius / RIPPLE_MAX_RADIUS, 1.0);
+            r.alpha = 1.0 - progress;
+              rippleContainer.lineStyle(3, 0xADD8E6, r.alpha);
+            rippleContainer.drawCircle(r.x, r.y, r.radius);
+          }
+        }
+        app.ticker.add((delta) => updateRipples(delta / 60));
+
+        // 触摸事件处理：判断点击区域并发送 WebView 消息
+        let lastTouchSentTime = -Infinity;
+        let touchCountSinceLastSent = 0;
+        let pendingTouchAreas = [];
+        const touchSendInterval = 1.0; // 最大每秒一次
+        // hitTest 返回 HitArea 名称（来自 model JSON 的 HitAreas[].Name），映射为标准触摸区域
+        const _hitarea_to_touch = {
+          '头': '头',
+          '辫子': '头',
+          '耳机': '头',
+          '8': '头',
+          '身体': '身体',
+          '袖': '身体',
+          '左腿': '腿',
+          '右腿': '腿',
+          '左手': '手',
+          '右手': '手',
+        };
+
+        const mapHitAreas = (hitAreas) => {
+          const mapped = [];
+          for (const area of hitAreas) {
+            const touchName = _hitarea_to_touch[area];
+            if (touchName && !mapped.includes(touchName)) {
+              mapped.push(touchName);
+            }
+          }
+          return mapped;
+        };
+
+        const handleTouch = (clientX, clientY) => {
+          if (!model) return;
+          const rect = canvas.getBoundingClientRect();
+          const x = clientX - rect.left;
+          const y = clientY - rect.top;
+          const hitAreas = model.hitTest(x, y);
+          const touchAreas = mapHitAreas(hitAreas);
+          if (touchAreas.length === 0) {
+            return;
+          }
+
+          const now = performance.now() / 1000;
+          ripples.push({ x, y, radius: 0, alpha: 1.0 });
+          pendingTouchAreas.push(...touchAreas);
+          touchCountSinceLastSent += 1;
+
+          const timeSinceLast = Number.isFinite(lastTouchSentTime) ? now-lastTouchSentTime : touchSendInterval;
+          if (timeSinceLast >= touchSendInterval) {
+            const areas = [...new Set(pendingTouchAreas)];
+            pendingTouchAreas = [];
+            const count = touchCountSinceLastSent;
+            touchCountSinceLastSent = 0;
+            lastTouchSentTime = now;
+            if (window.ReactNativeWebView) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({
+                type: 'touch',
+                touchArea: areas,
+                timeSinceLastSentTouch: timeSinceLast,
+                touchCount: count,
+              }));
+            }
+          }
+        };
+
+        // 抬手判定点按，拖动视线与触摸语音互斥。
+        let press = null;
+        canvas.addEventListener('pointerdown', e => {
+          if (e.isPrimary) press = {id:e.pointerId, x:e.clientX, y:e.clientY};
+        });
+        canvas.addEventListener('pointermove', e => {
+          if (press && Math.hypot(e.clientX-press.x, e.clientY-press.y)>8) press = null;
+        });
+        canvas.addEventListener('pointerup', e => {
+          if (press && press.id === e.pointerId && Math.hypot(e.clientX-press.x,e.clientY-press.y)<=8)
+            handleTouch(e.clientX,e.clientY);
+          press = null;
+          resetGaze();
+        });
+        canvas.addEventListener('pointercancel', () => { press=null; resetGaze(); });
+
+        // 通知加载完成
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'modelLoaded',
+            success: true,
+          }));
+        }
+        console.log('===== Live2D 初始化完成 =====');
+
+      } catch (error) {
+        console.error('Live2D 初始化失败:', error);
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'modelLoaded',
+            success: false,
+            error: error.message,
+          }));
+        }
+      }
+    };
+
+    // ======= 暴露给客户端 injectJavaScript 调用的核心方法 =======
+    window.setMouthOpenY = value => { mouthLevel = value; };
+    window.setExpression = (expressionId) => {
+      if (model) {
+        // Pause automatic blinking for the alternate eyes used by dumb.
+        model.internalModel.eyeBlink = expressionId === 'dumb' ? undefined : autoEyeBlink;
+        model.expression(expressionId);
+      }
+    };
+    init();
+  </script>
+</body>
+</html>

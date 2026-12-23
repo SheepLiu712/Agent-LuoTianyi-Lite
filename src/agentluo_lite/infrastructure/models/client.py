@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import aclosing
+from contextvars import ContextVar
 import io
 import ipaddress
 import json
@@ -21,7 +22,6 @@ from PIL import Image
 from agentluo_lite.infrastructure.models.config import PURPOSES, Endpoint, ModelConfigService
 from agentluo_lite.infrastructure.models.flash import FlashError, FlashVoice, stream_pcm
 from agentluo_lite.infrastructure.models.registry import FLASH_MODEL
-from agentluo_lite.infrastructure.redaction import redact
 from agentluo_lite.infrastructure.tts_timing import TtsTiming
 
 log = logging.getLogger(__name__)
@@ -35,8 +35,12 @@ class ModelNotReady(ModelError):
     """模型用途尚未配置完整。"""
 
 
-def _short(value: str, limit: int = 240) -> str:
-    return redact(" ".join(str(value).split())[:limit])
+class AdmissionDenied(ModelNotReady):
+    """当前任务失去外发资格，不把它记为模型验证失败。"""
+
+
+# 同一操作派生的任务继承该代次，前台恢复只能放行新操作。
+_operation_epoch: ContextVar[int | None] = ContextVar("lite_outbound_epoch")
 
 
 def _content_text(content: Any) -> str:
@@ -62,26 +66,16 @@ def _openai_url(base: str, leaf: str) -> str:
     return f"{base}/{leaf}"
 
 
-def _error_from_response(purpose: str, response: httpx.Response, body: bytes) -> ModelError:
-    text = body[:600].decode("utf-8", "replace")
-    message = text
-    code = ""
-    try:
-        data = json.loads(text)
-        if isinstance(data, dict):
-            err = data.get("error")
-            if isinstance(err, dict):
-                message = str(err.get("message") or err.get("code") or err)
-                code = str(err.get("code") or "")
-            else:
-                message = str(data.get("message") or data.get("code") or text)
-                code = str(data.get("code") or "")
-    except ValueError:
-        pass
-    detail = _short(message)
-    if code and code not in detail:
-        detail = f"{code}: {detail}"
-    return ModelError(f"{purpose} 调用失败（HTTP {response.status_code}）：{detail}")
+def _http_error(purpose: str, status: int) -> ModelError:
+    # 服务商可能在任意错误字段回显密钥或用户原文。验证结果会持久化，仅使用本地提示。
+    hint = {
+        400: "请检查模型和请求参数",
+        401: "请检查 API Key",
+        403: "请检查服务权限和业务空间",
+        404: "请检查服务地址和模型名称",
+        429: "请检查调用额度或稍后重试",
+    }.get(status, "请稍后重试" if status >= 500 else "请检查服务配置")
+    return ModelError(f"{purpose} 调用失败（HTTP {status}）：{hint}")
 
 
 class ModelClient:
@@ -94,6 +88,7 @@ class ModelClient:
         client: httpx.AsyncClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         flash_voice: FlashVoice | None = None,
+        admission: Callable[[], int | None] | None = None,
         reference_loader: Callable[[str], tuple[bytes, str, str]] | None = None,
     ) -> None:
         self.config = config
@@ -103,8 +98,40 @@ class ModelClient:
         self._download_client: httpx.AsyncClient | None = None
         self.reference_loader = reference_loader
         self.flash_voice = flash_voice
+        self._admission = admission
         self._active_requests = 0
         self._closed = False
+
+    def begin_operation(self) -> None:
+        """独立命令或新一轮调度开始时调用。离线操作仍可执行。"""
+        if self._admission is not None:
+            _operation_epoch.set(self._admission())
+
+    def _admit(self, ep: Endpoint) -> None:
+        if self._admission is None:
+            return
+        # 验证结果等显示字段可能在请求期间变化，只有实际外发配置参与比对。
+        live = self.config.endpoint(ep.purpose)
+        if not live.ready or (live.base_url, live.model, live.api_key, live.extra) != (
+            ep.base_url, ep.model, ep.api_key, ep.extra
+        ):
+            raise AdmissionDenied("模型配置已变更，已停止发送")
+        if ep.purpose == "tts" and not self.config.tts_consent():
+            raise AdmissionDenied("未授权朗读，已停止发送")
+        epoch = self._admission()
+        try:
+            expected = _operation_epoch.get()
+        except LookupError:
+            # 直接调用模型的临时任务，没有上层调度时在首次外发绑定。
+            _operation_epoch.set(epoch)
+            expected = epoch
+        if epoch is None or epoch < 0 or epoch != expected or self._closed:
+            raise AdmissionDenied("应用已切至后台或档案已切换，已停止发送")
+
+    def _check_recall(self, endpoint: Endpoint | None) -> None:
+        # 已确认的建索引任务和固定测试文本验证会传入冻结端点，独立于自动回忆开关。
+        if self._admission is not None and endpoint is None and not self.config.settings.get("memory.recall_enabled", False):
+            raise AdmissionDenied("长期回忆已关闭，已停止发送")
 
     def _ensure_client(self) -> httpx.AsyncClient:
         if self._closed:
@@ -183,10 +210,12 @@ class ModelClient:
         if not addresses or any(not self._is_public_address(item) for item in addresses):
             raise ModelError("TTS 返回的音频地址指向非公网或受限地址")
 
-    async def _download_audio(self, url: str, *, max_bytes: int = 40 * 1024 * 1024) -> bytes:
+    async def _download_audio(self, url: str, *, endpoint: Endpoint, max_bytes: int = 40 * 1024 * 1024) -> bytes:
         current = url
         for _hop in range(4):
+            self._admit(endpoint)
             await self._validate_audio_url(current)
+            self._admit(endpoint)
             try:
                 async with self._downloader().stream("GET", current, timeout=120.0) as response:
                     if response.status_code in {301, 302, 303, 307, 308}:
@@ -258,6 +287,7 @@ class ModelClient:
     ) -> dict[str, Any]:
         last_exc: Exception | None = None
         for attempt in range(retries + 1):
+            self._admit(ep)
             try:
                 response = await self.http.post(
                     url, json=payload, headers=self._headers(ep), timeout=timeout,
@@ -270,7 +300,7 @@ class ModelClient:
                     continue
                 raise ModelError(f"{ep.purpose} 网络失败或超时（{type(exc).__name__}）") from exc
             if response.status_code >= 400:
-                error = _error_from_response(ep.purpose, response, response.content)
+                error = _http_error(ep.purpose, response.status_code)
                 if response.status_code in {408, 409, 429, 500, 502, 503, 504} and attempt < retries:
                     await asyncio.sleep(0.4 * (attempt + 1))
                     continue
@@ -281,8 +311,8 @@ class ModelClient:
                 raise ModelError(f"{ep.purpose} 返回了非 JSON 响应") from exc
             if not isinstance(data, dict):
                 raise ModelError(f"{ep.purpose} 响应格式非法")
-            if isinstance(data.get("error"), dict):
-                raise ModelError(f"{ep.purpose} 返回错误：{_short(str(data['error'].get('message') or data['error']))}")
+            if data.get("error"):
+                raise ModelError(f"{ep.purpose} 返回错误，请检查模型配置和服务权限")
             return data
         raise ModelError(f"{ep.purpose} 调用失败（{type(last_exc).__name__ if last_exc else '未知错误'}）")
 
@@ -363,10 +393,10 @@ class ModelClient:
         finish_reason: str | None = None
         saw_done = False
         try:
+            self._admit(ep)
             async with self.http.stream("POST", url, json=payload, headers=headers, timeout=timeout) as response:
                 if response.status_code >= 400:
-                    body = await response.aread()
-                    raise _error_from_response(purpose, response, body)
+                    raise _http_error(purpose, response.status_code)
                 async for raw_line in response.aiter_lines():
                     line = raw_line.strip()
                     if not line or line.startswith(":") or not line.startswith("data:"):
@@ -380,8 +410,7 @@ class ModelClient:
                     except json.JSONDecodeError as exc:
                         raise ModelError(f"{purpose} 流式响应包含非法 JSON") from exc
                     if isinstance(chunk, dict) and chunk.get("error"):
-                        err = chunk["error"]
-                        raise ModelError(f"{purpose} 流式错误：{_short(str(err.get('message') if isinstance(err, dict) else err))}")
+                        raise ModelError(f"{purpose} 流式错误，请检查模型配置和服务权限")
                     choices = chunk.get("choices") if isinstance(chunk, dict) else None
                     if not isinstance(choices, list) or not choices:
                         continue
@@ -400,7 +429,7 @@ class ModelClient:
         if not yielded:
             raise ModelError(f"{purpose} 流式响应未返回正文")
         if finish_reason is not None and finish_reason not in {"stop", "length"}:
-            raise ModelError(f"{purpose} 流式响应异常结束：{finish_reason}")
+            raise ModelError(f"{purpose} 流式响应异常结束")
         if finish_reason is None and not saw_done:
             raise ModelError(f"{purpose} 流式响应意外中断")
 
@@ -423,6 +452,7 @@ class ModelClient:
         self, texts: Sequence[str], *, timeout: float = 30.0, endpoint: Endpoint | None = None
     ) -> list[list[float]]:
         ep = self._resolve_endpoint("embedding", endpoint)
+        self._check_recall(endpoint)
         items = [str(text) for text in texts]
         if not items:
             return []
@@ -467,6 +497,7 @@ class ModelClient:
         endpoint: Endpoint | None = None,
     ) -> list[tuple[int, float]]:
         ep = self._resolve_endpoint("rerank", endpoint)
+        self._check_recall(endpoint)
         docs = [str(doc) for doc in documents]
         if not docs:
             return []
@@ -505,6 +536,7 @@ class ModelClient:
         if not self.config.settings.get("tts.enrollment", False) or not self.config.tts_consent():
             raise ModelError("请先允许上传参考音频并注册百炼音色")
         try:
+            self._admit(ep)
             return await self.flash_voice.resolve(ep, self._request_json)
         except FlashError as exc:
             raise ModelError(str(exc)) from exc
@@ -517,7 +549,7 @@ class ModelClient:
         ep = self._resolve_endpoint("tts", endpoint)
         voice = await self.prepare_flash_voice(ep)
         try:
-            async with aclosing(stream_pcm(ep, voice, text)) as chunks:
+            async with aclosing(stream_pcm(ep, voice, text, admit=self._admit)) as chunks:
                 async for chunk in chunks:
                     yield chunk
         except FlashError as exc:
@@ -564,7 +596,7 @@ class ModelClient:
         output = data.get("output") or {}
         audio = output.get("audio") or {}
         if output.get("finish_reason") not in (None, "stop"):
-            raise ModelError(f"TTS 未正常完成：{output.get('finish_reason')}")
+            raise ModelError("TTS 未正常完成")
         url = str(audio.get("url") or "").strip()
         raw_b64 = str(audio.get("data") or "").strip()
         if url:
@@ -573,7 +605,7 @@ class ModelClient:
             if parsed.scheme == "http" and parsed.netloc == "dashscope-result-bj.oss-cn-beijing.aliyuncs.com":
                 url = "https:" + url[len("http:"):]
             with timing.measure("download"):
-                content = await self._download_audio(url)
+                content = await self._download_audio(url, endpoint=ep)
             content_type = "audio/*"
         elif raw_b64:
             try:
@@ -643,6 +675,8 @@ class ModelClient:
                 )
                 return True, f"合成正常（{len(blob)} 字节）"
             return False, f"未知用途：{purpose}"
+        except AdmissionDenied:
+            raise
         except ModelNotReady as exc:
             return False, str(exc)
         except ModelError as exc:

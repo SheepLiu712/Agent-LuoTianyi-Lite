@@ -74,9 +74,9 @@ class ProfilePaths:
 class InstallPaths:
     """安装根目录与本地档案布局（与当前工作目录无关）。"""
 
-    def __init__(self, root: Path | None = None) -> None:
+    def __init__(self, root: Path | None = None, *, resources: Path | None = None) -> None:
         self.root = Path(root).resolve() if root else default_install_root()
-        resources = self.root / "resources"
+        resources = resources or self.root / "resources"
         # PyInstaller onedir 默认把只读数据放在 _internal；冻结运行时允许从 _MEIPASS 读取随包资源
         if not resources.is_dir() and getattr(sys, "frozen", False):
             bundled = Path(getattr(sys, "_MEIPASS", self.root)) / "resources"

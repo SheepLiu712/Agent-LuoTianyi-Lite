@@ -8,7 +8,7 @@ from typing import Any
 from agentluo_lite.infrastructure.events import EventBus
 from agentluo_lite.character.memory.service import MemoryService
 from agentluo_lite.infrastructure.storage.chat_db import ChatDB
-from agentluo_lite.infrastructure.timeutil import now_iso
+from agentluo_lite.infrastructure.timeutil import now_utc
 
 log = logging.getLogger(__name__)
 AGENT_ID = "luotianyi"
@@ -17,6 +17,11 @@ USER_ID = "local"
 
 class MomentError(ValueError):
     pass
+
+
+def _moment_time() -> str:
+    # 阅读和后续天依回复可能发生在同一秒，秒级时间会吞掉新未读。
+    return now_utc().isoformat(timespec="microseconds")
 
 
 def _post_view(row: dict[str, Any], *, comment_count: int = 0) -> dict[str, Any]:
@@ -35,7 +40,7 @@ def _post_view(row: dict[str, Any], *, comment_count: int = 0) -> dict[str, Any]
         "image_refs": [str(r) for r in refs],
         "source_type": row["source_type"],
         "source_id": row.get("source_id"),
-        "allow_comment": bool(row["allow_comment"]),
+        "allow_comment": bool(row["allow_comment"]) and row["source_type"] != "diary",
         "memory_status": row["memory_status"],
         "reply_status": row["reply_status"],
         "reply_error": row.get("reply_error"),
@@ -82,7 +87,7 @@ class MomentsService:
         if len(text) > 5000:
             raise MomentError("动态内容过长")
         post_id = str(uuid.uuid4())
-        ts = now_iso()
+        ts = _moment_time()
         with self.db.transaction():
             self.db.insert(
                 "dynamic_posts",
@@ -105,7 +110,7 @@ class MomentsService:
         post = self.db.query_one("SELECT * FROM dynamic_posts WHERE id=? AND status='published'", (post_id,))
         if post is None:
             raise MomentError("动态不存在或已删除")
-        if not post["allow_comment"]:
+        if not post["allow_comment"] or post["source_type"] == "diary":
             raise MomentError("这条动态不允许评论")
         if parent_comment_id:
             parent = self.db.query_one(
@@ -115,7 +120,7 @@ class MomentsService:
             if parent is None:
                 raise MomentError("要回复的评论不存在")
         comment_id = str(uuid.uuid4())
-        ts = now_iso()
+        ts = _moment_time()
         with self.db.transaction():
             self.db.insert(
                 "dynamic_comments",
@@ -145,7 +150,7 @@ class MomentsService:
         existing = self.db.query_one("SELECT * FROM dynamic_comments WHERE id=?", (identity,))
         if existing:
             return _comment_view(existing), False
-        ts = now_iso()
+        ts = _moment_time()
         with self.db.transaction():
             self.db.insert(
                 "dynamic_comments",
@@ -171,7 +176,7 @@ class MomentsService:
         if existing:
             return _post_view(existing), False
         post_id = str(uuid.uuid4())
-        ts = now_iso()
+        ts = _moment_time()
         with self.db.transaction():
             self.db.insert(
                 "dynamic_posts",
@@ -186,9 +191,39 @@ class MomentsService:
         return _post_view(self.db.query_one("SELECT * FROM dynamic_posts WHERE id=?", (post_id,)) or {}), True
 
     # ---------- 查询 ----------
-    async def mark_read(self) -> dict[str, Any]:
-        ts = now_iso()
+    def unread_inbox(self) -> list[dict[str, Any]]:
+        """未读范围独立于动态分页。回复展示原帖和父评论，避免只看见标题就清除未读。"""
+        last = self.db.scalar("SELECT last_read_at FROM dynamic_read_state WHERE id=1") or ""
+        return self.db.query(
+            """
+            SELECT 'post:' || id AS key, id AS post_id, source_type, content, created_at,
+                   NULL AS post_content, NULL AS parent_content
+              FROM dynamic_posts
+             WHERE status='published' AND author_type='agent' AND created_at>?
+            UNION ALL
+            SELECT 'comment:' || c.id, c.dynamic_id, 'comment', c.content, c.created_at,
+                   p.content, parent.content
+              FROM dynamic_comments c
+              LEFT JOIN dynamic_posts p ON p.id=c.dynamic_id AND p.status='published'
+              LEFT JOIN dynamic_comments parent ON parent.id=c.parent_comment_id
+                   AND parent.dynamic_id=c.dynamic_id AND parent.status='published'
+             WHERE c.status='published' AND c.author_type='agent' AND c.created_at>?
+             ORDER BY created_at, key
+            """,
+            (last, last),
+        )
+
+    async def mark_read(self, *, seen_ids: list[str] | None = None) -> dict[str, Any]:
         with self.db.transaction():
+            if seen_ids is not None:
+                # 兼容备份中的单一时间水位。只有当前整批都已展示，才推进到最后一项。
+                batch = self.unread_inbox()
+                if not batch or seen_ids != [item["key"] for item in batch]:
+                    last = self.db.scalar("SELECT last_read_at FROM dynamic_read_state WHERE id=1")
+                    return {"last_read_at": last, "unread": len(batch)}
+                ts = batch[-1]["created_at"]
+            else:
+                ts = _moment_time()
             self.db.execute("UPDATE dynamic_read_state SET last_read_at=? WHERE id=1", (ts,))
         await self._notify("read")
         return {"last_read_at": ts, "unread": 0}
@@ -309,12 +344,12 @@ class MomentsService:
         table = "dynamic_posts" if kind == "post" else "dynamic_comments"
         self.db.execute(
             f"UPDATE {table} SET reply_status=?, reply_error=?, updated_at=? WHERE id=?",
-            (status, (error or "")[:300] or None, now_iso(), target_id),
+            (status, (error or "")[:300] or None, _moment_time(), target_id),
         )
 
     def mark_memory(self, kind: str, target_id: str, status: str) -> None:
         table = "dynamic_posts" if kind == "post" else "dynamic_comments"
-        self.db.execute(f"UPDATE {table} SET memory_status=?, updated_at=? WHERE id=?", (status, now_iso(), target_id))
+        self.db.execute(f"UPDATE {table} SET memory_status=?, updated_at=? WHERE id=?", (status, _moment_time(), target_id))
 
     async def index_pending_memory(self, post_limit: int = 10, comment_limit: int = 20) -> dict[str, int]:
         counts = {"written": 0, "failed": 0}

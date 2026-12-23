@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "天依 Lite",
+    "slug": "agentluo-lite",
+    "version": "0.1.0",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.sheepliu712.agentluolite",
+      "allowBackup": false,
+      "blockedPermissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.VIBRATE"
+      ]
+    },
+    "plugins": [
+      "./plugins/withLive2DAndroidAssets",
+      "./plugins/withPython"
+    ]
+  }
+}

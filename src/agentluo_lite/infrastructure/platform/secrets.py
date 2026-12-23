@@ -79,7 +79,7 @@ if os.name == "nt":
         finally:
             _kernel32.LocalFree(out_blob.pbData)
 
-else:  # 非 Windows 仅用于开发/测试，不是产品目标平台
+else:  # 移动端显式注入平台密钥保护器
     def dpapi_protect(data: bytes, *, entropy: bytes = b"agentluo-chat-lite") -> bytes:
         raise SecretError("当前平台不支持 Windows DPAPI")
 
@@ -94,7 +94,8 @@ def normalize_url(value: str | None) -> str:
 class SecretStore:
     """DPAPI 保护的密钥，每条绑定服务地址；单独存放在 data/secrets/，不进入备份。"""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, protector=None) -> None:
+        self._protector = protector
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "secrets.json"
@@ -131,7 +132,8 @@ class SecretStore:
             raise SecretError("密钥不能为空")
         if not url:
             raise SecretError("保存密钥前必须填写服务地址")
-        blob = dpapi_protect(key.encode("utf-8"))
+        raw = key.encode("utf-8")
+        blob = (self._protector.seal(purpose, url, raw) if self._protector else dpapi_protect(raw))
         self._data[purpose] = {
             "blob": base64.b64encode(blob).decode("ascii"),
             "url": url,
@@ -164,7 +166,8 @@ class SecretStore:
             raise SecretBindingError("服务地址已变更，旧密钥不能用于新地址，请重新填写")
         try:
             blob = base64.b64decode(str(entry.get("blob") or ""))
-            return dpapi_unprotect(blob).decode("utf-8")
+            raw = self._protector.open(purpose, url, blob) if self._protector else dpapi_unprotect(blob)
+            return raw.decode("utf-8")
         except SecretDecryptError:
             raise
         except Exception as exc:  # noqa: BLE001
